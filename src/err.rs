@@ -3,7 +3,10 @@ pub enum LdrError<T> {
     NotOptHeader,
     AllocError(T),
     VirtualProtectError(T),
+    ReadMemoryError(T),
+    WriteMemoryError(T),
     CaracteristicInvalid,
+    InvalidReloc,
 }
 
 

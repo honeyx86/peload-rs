@@ -2,7 +2,7 @@ use bitflags::Flags;
 use goblin::pe::PE;
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
-use crate::memory::{MemoryProtect, SectionCharacteristic};
+use crate::memory::{ImageRelocationType, MemoryProtect, SectionCharacteristic};
 use crate::option::LdrOption;
 
 pub mod err;
@@ -23,9 +23,6 @@ impl<'a> Ldr<'a> {
         mapper.alloc(size).map_err(LdrError::AllocError)
     }
 
-    fn virtual_protect_memory<T: LoaderBackend>(mapper: &mut T, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), LdrError<T::E>> {
-        mapper.virtual_protect(addr, size, protect).map_err(LdrError::VirtualProtectError)
-    }
 
     pub fn new_from_static_bytes<T: LoaderBackend>(mapper: &mut T, bytes: &'a [u8], map_option: LdrOption) -> Result<Self, LdrError<T::E>> {
         let pe = PE::parse(bytes)?;
@@ -34,7 +31,7 @@ impl<'a> Ldr<'a> {
         let base_addr = Self::alloc_memory(mapper, opt_header.windows_fields.size_of_image as usize)?;
         for sec in &pe.sections {
             let sec_car = SectionCharacteristic::from_bits(sec.characteristics).ok_or(LdrError::CaracteristicInvalid)?;
-            let mut sec_protect;
+            let mut sec_protect = MemoryProtect::ExecuteReadWrite;
             if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_EXECUTE) {
                 if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) && sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) && !map_option.not_rw_section {
                     sec_protect = MemoryProtect::ExecuteReadWrite;
@@ -55,16 +52,40 @@ impl<'a> Ldr<'a> {
             }
             let sec_addr = base_addr + sec.virtual_address as u64;
             let sec_size = sec.virtual_size as usize;
-            Self::virtual_protect_memory(mapper, sec_addr, sec_size, sec_protect)?;
+            mapper.virtual_protect(sec_addr, sec_size, sec_protect).map_err(LdrError::VirtualProtectError)?;
         }
 
-        if let Some(reloc) = pe.relocation_data {
+        if let Some(reloc) = &pe.relocation_data {
             for block in reloc.blocks() {
-                for word in block?.words() {
+                let block = block?;
+                for word in block.words() {
                     let word = word?;
+                    match ImageRelocationType::try_from(word.reloc_type()).map_err(|_|LdrError::InvalidReloc)? {
+                        ImageRelocationType::Dir64 => {
+                            let addr = word.offset() as u64 + block.rva as u64 + base_addr;
+                            let old_rel = mapper.read_memory_t::<u64>(addr).map_err(LdrError::ReadMemoryError)?;
+                            let new_rel = old_rel - pe.image_base + base_addr;
+                            mapper.write_memory_t(addr, new_rel).map_err(LdrError::WriteMemoryError)?;
+                        }
+                        _ => return Err(LdrError::InvalidReloc),
+                    }
                 }
             }
         }
         Ok(Ldr { pe, base_addr })
+    }
+}
+
+
+#[test]
+fn main_test() {
+    let pe = PE::parse(include_bytes!(r"C:\addprogramm\rhythia\swscale-7.dll")).unwrap();
+    for block in pe.relocation_data.unwrap().blocks() {
+        let block = block.unwrap();
+        println!("{:#?}", block);
+        for word in block.words() {
+            let word = word.unwrap();
+            println!("{:#x}", word.offset() as u64 + block.rva as u64);
+        }
     }
 }

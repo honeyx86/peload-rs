@@ -1,5 +1,5 @@
 use bitflags::bitflags;
-
+use num_enum::TryFromPrimitive;
 
 pub enum MemoryProtect {
     Read,
@@ -58,4 +58,20 @@ bitflags! {
         const IMAGE_SCN_MEM_READ = 0x40000000;
         const IMAGE_SCN_MEM_WRITE = 0x80000000;
     }
+}
+
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
+pub enum ImageRelocationType {
+    Absolute = 0,
+    High = 1,
+    Low = 2,
+    HighLow = 3,
+    HighAdj = 4,
+    MipsJmpAddrArmMov32RiscvHigh20 = 5,
+    ThumbMov32RiscvLow12i = 7,
+    RiscvLow12sLoongArch32markLaLoongArch64markLa = 8,
+    MipsJmpAddr16 = 9,
+    Dir64 = 10,
 }
