@@ -52,6 +52,8 @@ impl<'a> Ldr<'a> {
             }
             let sec_addr = base_addr + sec.virtual_address as u64;
             let sec_size = sec.virtual_size as usize;
+            let sec_data = sec.data(bytes)?.ok_or(LdrError::NotPeData)?;
+            mapper.write_memory(sec_addr, &sec_data).map_err(LdrError::WriteMemoryError)?;
             mapper.virtual_protect(sec_addr, sec_size, sec_protect).map_err(LdrError::VirtualProtectError)?;
         }
 
@@ -76,16 +78,3 @@ impl<'a> Ldr<'a> {
     }
 }
 
-
-#[test]
-fn main_test() {
-    let pe = PE::parse(include_bytes!(r"C:\addprogramm\rhythia\swscale-7.dll")).unwrap();
-    for block in pe.relocation_data.unwrap().blocks() {
-        let block = block.unwrap();
-        println!("{:#?}", block);
-        for word in block.words() {
-            let word = word.unwrap();
-            println!("{:#x}", word.offset() as u64 + block.rva as u64);
-        }
-    }
-}

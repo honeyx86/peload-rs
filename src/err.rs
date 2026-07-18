@@ -1,12 +1,13 @@
 pub enum LdrError<T> {
     GoblinError(goblin::error::Error),
     NotOptHeader,
+    NotPeData,
+    CaracteristicInvalid,
+    InvalidReloc,
     AllocError(T),
     VirtualProtectError(T),
     ReadMemoryError(T),
     WriteMemoryError(T),
-    CaracteristicInvalid,
-    InvalidReloc,
 }
 
 
