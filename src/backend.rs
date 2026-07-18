@@ -2,6 +2,7 @@ use std::mem::MaybeUninit;
 use std::ptr;
 use crate::memory::MemoryProtect;
 
+
 pub trait LoaderBackend {
     type E;
     fn read_memory(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), Self::E>;
@@ -22,6 +23,6 @@ pub trait LoaderBackend {
     }
 
     fn alloc(&mut self, size: usize) -> Result<u64, Self::E>;
-    
+
     fn virtual_protect(&mut self, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), Self::E>;
 }
