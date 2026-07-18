@@ -1,3 +1,3 @@
 pub struct LdrOption {
-    pub rx_section: bool,
+    pub not_rw_section: bool,
 }

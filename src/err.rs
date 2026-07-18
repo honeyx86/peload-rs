@@ -2,6 +2,7 @@ pub enum LdrError<T> {
     GoblinError(goblin::error::Error),
     NotOptHeader,
     AllocError(T),
+    VirtualProtectError(T),
     CaracteristicInvalid,
 }
 

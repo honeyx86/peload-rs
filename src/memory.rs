@@ -1,9 +1,8 @@
-use std::ops::Add;
 use bitflags::bitflags;
+
 
 pub enum MemoryProtect {
     Read,
-    Write,
     ReadWrite,
     Execute,
     ReadExecute,
