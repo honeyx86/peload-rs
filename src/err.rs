@@ -8,6 +8,11 @@ pub enum LdrError<T> {
     VirtualProtectError(T),
     ReadMemoryError(T),
     WriteMemoryError(T),
+    GetLoadedSystemModuleError(T),
+    GetProcAddressError(T),
+    ResolveSysPathError(T),
+    ReadFileError(T),
+    NotImportDllFinded,
 }
 
 

@@ -1,15 +1,6 @@
 use bitflags::bitflags;
 use num_enum::TryFromPrimitive;
 
-pub enum MemoryProtect {
-    Read,
-    ReadWrite,
-    Execute,
-    ReadExecute,
-    ExecuteReadWrite,
-}
-
-
 
 
 bitflags! {
@@ -75,3 +66,5 @@ pub enum ImageRelocationType {
     MipsJmpAddr16 = 9,
     Dir64 = 10,
 }
+
+
