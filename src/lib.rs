@@ -1,3 +1,5 @@
+use goblin::pe::export::Export;
+use goblin::pe::import::Import;
 use goblin::pe::PE;
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
@@ -9,8 +11,7 @@ pub mod err;
 pub mod backend;
 pub mod memory;
 pub mod option;
-
-
+pub mod ldrdef;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum ModuleState {
@@ -20,43 +21,52 @@ pub enum ModuleState {
 }
 
 
-
-pub struct LdrModule<'a> {
-    pub name: Option<String>,
-    pub full_path: Option<String>,
-    pe: PE<'a>,
+#[derive(Clone)]
+pub struct LdrModule {
+    name: Option<String>,
+    full_path: Option<String>,
+    data: Vec<u8>,
+    is_64: bool,
     base_addr: u64,
-    pub state: ModuleState,
+    state: ModuleState,
 }
 
 
-fn get_export_with_pe(pe: &PE, func: &str) -> Option<u64> {
-    pe.exports.iter().find(|e| e.name.map(|name| name == func).unwrap_or(false)).map(|e|e.rva as u64)
+
+
+
+fn get_export_with_export_table(pe: &[Export], func: &str) -> Option<u64> {
+    pe.iter().find(|e| e.name.map(|name| name == func).unwrap_or(false)).map(|e|e.rva as u64)
 }
 
-impl LdrModule<'_> {
+impl LdrModule {
+    pub fn get_pe<'a>(&self) -> Result<PE, LdrError<()>> {
+        Ok(PE::parse(&self.data)?)
+    }
+
     pub fn get_exported_function_by_name(&self, func: &str) -> Option<u64> {
-        get_export_with_pe(&self.pe, func)
+        let pe = self.get_pe().ok()?;
+        get_export_with_export_table(&pe.exports, func)
     }
 }
 
 
 
-pub struct Ldr<'a> {
-    ldr: LdrModule<'a>,
-    manual_loaded_module: Vec<&'a LdrModule<'a>>,
+pub struct Ldr {
+    ldr: LdrModule,
+    manual_loaded_module: Vec<LdrModule>,
 }
 
 
 
 
-impl<'a> Ldr<'a> {
+impl Ldr {
     pub fn get_exported_function_by_name(&self, func: &str) -> Option<u64> {
-        get_export_with_pe(&self.ldr.pe, func)
+        self.ldr.get_exported_function_by_name(func)
     }
 
-    pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: Vec<&'a LdrModule<'a>>, bytes: &[u8], full_path: Option<String>, name: Option<String>, map_option: LdrOption) -> Result<Self, LdrError<T::E>> {
-        let pe = PE::parse(bytes)?;
+    pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: LdrOption) -> Result<Self, LdrError<T::E>> {
+        let pe = PE::parse(&bytes)?;
         let opt_header = pe.header.optional_header.ok_or(LdrError::NotOptHeader)?;
         let base_addr = mapper.alloc(opt_header.windows_fields.size_of_image as usize).map_err(LdrError::AllocError)?;
         for sec in &pe.sections {
@@ -82,7 +92,7 @@ impl<'a> Ldr<'a> {
             }
             let sec_addr = base_addr + sec.virtual_address as u64;
             let sec_size = sec.virtual_size as usize;
-            let sec_data = sec.data(bytes)?.ok_or(LdrError::NotPeData)?;
+            let sec_data = sec.data(&bytes)?.ok_or(LdrError::NotPeData)?;
             mapper.write_memory(sec_addr, &sec_data).map_err(LdrError::WriteMemoryError)?;
             mapper.virtual_protect(sec_addr, sec_size, sec_protect).map_err(LdrError::VirtualProtectError)?;
         }
@@ -112,23 +122,20 @@ impl<'a> Ldr<'a> {
             None
         };
 
-        let mut ldr = Ldr {
-            ldr: LdrModule {
-                name,
-                full_path,
-                pe,
-                base_addr,
-                state: ModuleState::Loading,
-            },
-            manual_loaded_module: history_module,
+        let ldr = LdrModule {
+            name,
+            full_path,
+            data: bytes,
+            base_addr,
+            state: ModuleState::Loading,
+            is_64: pe.is_64,
         };
 
-        ldr.manual_loaded_module.push(&ldr.ldr);
-
+        history_module.push(ldr);
 
         {
 
-            for import in &ldr.ldr.pe.imports {
+            for import in &pe.imports {
                 let addr_import = base_addr + import.rva as u64;
                 let mut target_addr: Option<u64> = None;
                 if let Some((loaded_module, map)) = &loaded_sys_module
@@ -139,23 +146,23 @@ impl<'a> Ldr<'a> {
                             let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
                             let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
                             let pe = PE::parse(&bytes)?;
-                            target_addr = get_export_with_pe(&pe, &import.name).map(|e|e + module.base_addr)
+                            target_addr = get_export_with_export_table(&pe.exports, &import.name).map(|e|e + module.base_addr)
                         }
                     }
                 }
-                else if let Some(module) = ldr.manual_loaded_module.iter().find(|e|e.name.clone().map(|e|e.to_lowercase()) == Some(import.dll.to_lowercase())) {
+                else if let Some(module) = history_module.iter().find(|e|e.name.clone().map(|e|e.to_lowercase()) == Some(import.dll.to_lowercase())) {
                     target_addr = module.get_exported_function_by_name(&import.name);
                 }
                 else if map_option.manual_load_module {
                     let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
                     let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
-                    let mapped = Self::map_new_module(mapper, ldr.manual_loaded_module, &bytes, Some(path), Some(import.name.to_string()), map_option)?;
+                    let mapped = Self::map_new_module(mapper, history_module, &bytes, Some(path), Some(import.name.to_string()), map_option)?;
                     target_addr = mapped.get_exported_function_by_name(&import.name);
                 } else {
                     return Err(LdrError::NotImportDllFinded)
                 }
 
-                if !ldr.ldr.pe.is_64 {
+                if !pe.is_64 {
                     let target_addr = target_addr.ok_or(LdrError::NotImportDllFinded)?;
                     mapper.write_memory_t(addr_import, target_addr).map_err(LdrError::WriteMemoryError)?;
                 } else {
@@ -166,7 +173,7 @@ impl<'a> Ldr<'a> {
         }
         Ok(ldr)
     }
-    pub fn new_from_static_bytes<T: LoaderBackend>(mapper: &mut T, bytes: &'a [u8], full_path: Option<String>, name: Option<String>, map_option: LdrOption) -> Result<Self, LdrError<T::E>> {
+    pub fn new_from_static_bytes<T: LoaderBackend>(mapper: &mut T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: LdrOption) -> Result<Self, LdrError<T::E>> {
         let mut historic = Vec::new();
         Self::map_new_module(mapper, &mut historic, bytes, full_path, name, map_option)
     }
