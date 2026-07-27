@@ -37,4 +37,5 @@ pub trait LoaderBackend {
     
     fn resolve_sys_path(&mut self, dll_name: &str) -> Result<String, Self::E>;
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Self::E>;
+    fn virtual_free(&mut self, addr: u64, size: usize) -> Result<(), Self::E>;
 }
