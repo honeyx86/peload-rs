@@ -1,7 +1,15 @@
+#![no_std]
+extern crate alloc;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::mem;
 use goblin::pe::export::Export;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
 use goblin::pe::relocation::RelocationData;
+use goblin::pe::tls::TlsData;
+use crate::allc::MapperAllocator;
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
 use crate::memory::MemoryProtect;
@@ -14,7 +22,7 @@ pub mod backend;
 pub mod memory;
 pub mod option;
 pub mod ldrdef;
-
+pub mod allc;
 
 #[derive(Clone)]
 pub struct LdrModule {
@@ -56,6 +64,10 @@ impl LdrModule {
 
     pub fn base_address(&self) -> u64 {
         self.base_addr
+    }
+
+    pub fn image_base(&self) -> u64 {
+        self.img_base
     }
 
     pub fn img_size(&self) -> usize {
@@ -130,11 +142,51 @@ impl LdrModule {
         Ok(())
     }
 
+
+    
+    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, addr: u64) -> Result<i32, LdrError<T::E>> {
+        #[repr(C)]
+        pub struct DllMainArg {
+            pub base_addr: u64,
+            pub reason: u64,
+            pub reserved: u64,
+            pub target_addr: u64,
+        }
+        const DLL_PROCESS_ATTACH: u64 = 1;
+        let arg_alloc = mapper.alloc(size_of::<DllMainArg>(), MemoryProtect::ReadWrite).map_err(|e|LdrError::AllocError(e))?;
+        let arg = DllMainArg { base_addr: self.base_address(), reason: DLL_PROCESS_ATTACH, reserved: 0, target_addr: addr };
+        mapper.write_memory_t(arg_alloc, arg).map_err(|e|LdrError::WriteMemoryError(e))?;
+
+        let shellcode = [0x49u8, 0x89, 0xCF, 0x48, 0x8B, 0x09, 0x48, 0x8B, 0x51, 0x08, 0x4D, 0x8B, 0x40, 0x10, 0x41, 0xFF, 0x60, 0x18];
+        let code_alloc = mapper.alloc(shellcode.len(), MemoryProtect::ReadWrite).map_err(|e|LdrError::AllocError(e))?;
+        mapper.write_memory(code_alloc, &shellcode).map_err(|e|LdrError::WriteMemoryError(e))?;
+        mapper.virtual_protect(code_alloc, shellcode.len(), MemoryProtect::ReadExecute).map_err(|e|LdrError::VirtualProtectError(e))?;
+        let res = mapper.execute(code_alloc, arg_alloc).map_err(|e|LdrError::ExecError(e))?;
+
+        mapper.virtual_free(arg_alloc, size_of::<DllMainArg>()).map_err(|e|LdrError::VirtualFreeError(e))?;
+        mapper.virtual_free(code_alloc, shellcode.len()).map_err(|e|LdrError::VirtualFreeError(e))?;
+        Ok(res)
+    }
+    
+    
+    pub fn map_tls<T: LoaderBackend>(&self, mapper: &mut T, tls_data: Option<TlsData>, ldr_option: &LdrOption) -> Result<(), LdrError<T::E>> {
+        if let Some(tls_data) = tls_data && let Some(tls_option) = ldr_option.tls_option {
+            if tls_option.execute_callback {
+                for callback in tls_data.callbacks {
+                    let callback = callback - self.image_base() + self.base_address();
+                    self.execute_dll_main(mapper, callback)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+
     pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption) -> Result<LdrModule, LdrError<T::E>> {
         let pe = PE::parse(&bytes)?;
         let opt_header = pe.header.optional_header.ok_or(LdrError::NotOptHeader)?;
         let img_size = opt_header.windows_fields.size_of_image as usize;
-        let base_addr = mapper.alloc(img_size).map_err(LdrError::AllocError)?;
+        let base_addr = mapper.alloc(img_size, MemoryProtect::ReadWrite).map_err(LdrError::AllocError)?;
         for sec in &pe.sections {
             let sec_car = SectionCharacteristic::from_bits(sec.characteristics).ok_or(LdrError::CaracteristicInvalid)?;
             let mut sec_protect = MemoryProtect::ExecuteReadWrite;
@@ -181,7 +233,7 @@ impl LdrModule {
         
         ldr.map_relocation(mapper, pe.relocation_data)?;
         ldr.map_iat(mapper, pe.imports, history_module, loaded_sys_module, &map_option)?;
-
+        ldr.map_tls(mapper, pe.tls_data, &map_option)?;
         Ok(ldr)
     }
 }
@@ -230,12 +282,8 @@ pub mod tests {
     fn main_test() {
         // just for print the structure
         let pe = PE::parse(include_bytes!(r"C:\addprogramm\rhythia\swscale-7.dll")).unwrap();
-        for import in pe.imports {
-            println!("{:x?}", import);
-        }
-        for import2 in pe.import_data.unwrap().import_data {
-            println!("{:x?}", import2);
-        }
+        let tls = pe.tls_data.unwrap();
+        println!("{:x?}", tls);
     }
 }
 

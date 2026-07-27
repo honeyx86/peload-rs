@@ -12,6 +12,8 @@ pub enum LdrError<T> {
     GetProcAddressError(T),
     ResolveSysPathError(T),
     ReadFileError(T),
+    ExecError(T),
+    VirtualFreeError(T),
     NotImportDllFinded,
 }
 

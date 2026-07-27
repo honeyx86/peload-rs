@@ -3,7 +3,7 @@ use core::mem::MaybeUninit;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use alloc::string::String;
-
+use alloc::vec::Vec;
 
 pub trait LoaderBackend {
     /// custom error type
@@ -25,7 +25,7 @@ pub trait LoaderBackend {
         }
     }
 
-    fn alloc(&mut self, size: usize) -> Result<u64, Self::E>;
+    fn alloc(&mut self, size: usize, protect: MemoryProtect) -> Result<u64, Self::E>;
 
     fn virtual_protect(&mut self, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), Self::E>;
     /// for module loaded in a target process or system
@@ -38,4 +38,5 @@ pub trait LoaderBackend {
     fn resolve_sys_path(&mut self, dll_name: &str) -> Result<String, Self::E>;
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Self::E>;
     fn virtual_free(&mut self, addr: u64, size: usize) -> Result<(), Self::E>;
+    fn execute(&mut self, addr: u64, arg1: u64) -> Result<i32, Self::E>;
 }
