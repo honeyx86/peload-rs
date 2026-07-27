@@ -3,13 +3,11 @@ extern crate alloc;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::mem;
 use goblin::pe::export::Export;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
 use goblin::pe::relocation::RelocationData;
 use goblin::pe::tls::TlsData;
-use crate::allc::MapperAllocator;
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
 use crate::memory::MemoryProtect;
@@ -42,6 +40,8 @@ pub struct LdrModule {
 fn get_export_with_export_table(pe: &[Export], func: &str) -> Option<u64> {
     pe.iter().find(|e| e.name.map(|name| name == func).unwrap_or(false)).map(|e|e.rva as u64)
 }
+
+const DLL_PROCESS_ATTACH: u32 = 1;
 
 impl LdrModule {
     fn pe<E>(&self) -> Result<PE<'_>, LdrError<E>> {
@@ -144,7 +144,7 @@ impl LdrModule {
 
 
     
-    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, addr: u64) -> Result<i32, LdrError<T::E>> {
+    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64) -> Result<i32, LdrError<T::E>> {
         #[repr(C)]
         pub struct DllMainArg {
             pub base_addr: u64,
@@ -152,12 +152,11 @@ impl LdrModule {
             pub reserved: u64,
             pub target_addr: u64,
         }
-        const DLL_PROCESS_ATTACH: u64 = 1;
         let arg_alloc = mapper.alloc(size_of::<DllMainArg>(), MemoryProtect::ReadWrite).map_err(|e|LdrError::AllocError(e))?;
-        let arg = DllMainArg { base_addr: self.base_address(), reason: DLL_PROCESS_ATTACH, reserved: 0, target_addr: addr };
+        let arg = DllMainArg { base_addr: self.base_address(), reason: reason as u64, reserved, target_addr };
         mapper.write_memory_t(arg_alloc, arg).map_err(|e|LdrError::WriteMemoryError(e))?;
 
-        let shellcode = [0x49u8, 0x89, 0xCF, 0x48, 0x8B, 0x09, 0x48, 0x8B, 0x51, 0x08, 0x4D, 0x8B, 0x40, 0x10, 0x41, 0xFF, 0x60, 0x18];
+        let shellcode = [0x49, 0x89, 0xCF, 0x49, 0x8B, 0x0F, 0x49, 0x8B, 0x57, 0x08, 0x4D, 0x8B, 0x47, 0x10, 0x41, 0xFF, 0x67, 0x18];
         let code_alloc = mapper.alloc(shellcode.len(), MemoryProtect::ReadWrite).map_err(|e|LdrError::AllocError(e))?;
         mapper.write_memory(code_alloc, &shellcode).map_err(|e|LdrError::WriteMemoryError(e))?;
         mapper.virtual_protect(code_alloc, shellcode.len(), MemoryProtect::ReadExecute).map_err(|e|LdrError::VirtualProtectError(e))?;
@@ -174,7 +173,7 @@ impl LdrModule {
             if tls_option.execute_callback {
                 for callback in tls_data.callbacks {
                     let callback = callback - self.image_base() + self.base_address();
-                    self.execute_dll_main(mapper, callback)?;
+                    self.execute_dll_main(mapper, callback, DLL_PROCESS_ATTACH, 0)?;
                 }
             }
         }
@@ -272,6 +271,7 @@ impl<T: LoaderBackend> Drop for Ldr<T> {
         }
     }
 }
+
 
 
 #[cfg(test)]
