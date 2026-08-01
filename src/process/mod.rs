@@ -125,7 +125,7 @@ impl LoaderBackend for ProcessMapper {
         std::fs::read(path)
     }
 
-    fn virtual_free(&mut self, _addr: u64, _size: usize) -> Result<(), Self::E> {
+    fn free(&mut self, _addr: u64, _size: usize) -> Result<(), Self::E> {
         Ok(())
     }
 
@@ -161,9 +161,5 @@ impl LoaderBackend for ProcessMapper {
             }
         }
         Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "failed to load library"))
-    }
-
-    fn free_library(&mut self, _dll: u64) -> Result<(), Self::E> {
-        Ok(())
     }
 }

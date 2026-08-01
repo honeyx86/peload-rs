@@ -19,6 +19,6 @@ impl<'a, T: LoaderBackend> MapperAllocator<'a, T> {
 
 impl<'a, T: LoaderBackend> Drop for MapperAllocator<'a, T> {
     fn drop(&mut self) {
-        let _ = self.mapper.virtual_free(self.base_addr, self.size);
+        let _ = self.mapper.free(self.base_addr, self.size);
     }
 }

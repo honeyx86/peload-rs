@@ -44,8 +44,6 @@ pub fn get_export_with_export_table<T: LoaderBackend>(mapper: &mut T, base_dll: 
                 let lib = format!("{lib}.dll");
                 resolve_func(mapper, &lib, new_func, history_modules, loaded_sys_module, map_opt)
             } else {
-                extern crate std;
-                std::println!("offset = {:#x} - {:?}", finded.rva, finded.name);
                 Ok(Some(finded.rva as u64 + base_dll))
             }
         }
@@ -67,8 +65,6 @@ pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: Fun
         match map {
             UseLoadedModule::GetProdAddr => Ok(Some(mapper.get_proc_address(module, func).map_err(LdrError::GetProcAddressError)?)),
             UseLoadedModule::ParseExport => {
-                extern crate std;
-                std::println!("ntdll = {} - {:?} - {:#x} - {}", rdll_name, func, module.base_addr, module.full_name);
                 let bytes = mapper.read_file(&resolved).map_err(LdrError::ReadFileError)?;
                 let pe = PE::parse(&bytes)?;
                 Ok(get_export_with_export_table(mapper, module.base_addr, &pe, func, history_module, loaded_sys_module, map_option)?)
