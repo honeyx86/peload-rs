@@ -284,10 +284,7 @@ pub mod tests {
 
     #[test]
     fn main_test() {
-        // just for print the structure
-        let pe = PE::parse(include_bytes!(r"C:\addprogramm\rhythia\swscale-7.dll")).unwrap();
-        let tls = pe.tls_data.unwrap();
-        println!("{:x?}", tls);
+
     }
 }
 
