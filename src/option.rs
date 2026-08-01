@@ -12,7 +12,7 @@ pub struct TlsOption {
     pub execute_callback: bool,
 }
 
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug, Default)]
 pub struct LdrOption {
     pub not_rw_section: bool,
     pub use_loaded_module: Option<UseLoadedModule>,

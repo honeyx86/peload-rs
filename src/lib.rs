@@ -275,16 +275,24 @@ impl<T: LoaderBackend> Drop for Ldr<T> {
 
 
 
-#[cfg(test)]
+#[cfg(any(test, feature = "process"))]
 pub mod tests {
     use goblin::pe::PE;
     extern crate std;
     use std::println;
+    use winproc_rs::{Process, ProcessAccess};
     use crate::Ldr;
+    use crate::option::{LdrOption, UseLoadedModule};
 
     #[test]
     fn main_test() {
-
+        let process = Process::find_from_name("Notepad.exe").unwrap();
+        let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
+        let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
+        let mut option = LdrOption::default();
+        option.use_loaded_module = Some(UseLoadedModule::ParseExport);
+        let ldr = Ldr::<Process>::new_from_static_bytes(process, target_dll, None, None, &option).unwrap();
+        println!("ldr = {:#x}", ldr.ldr.base_addr)
     }
 }
 
