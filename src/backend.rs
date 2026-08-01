@@ -4,6 +4,7 @@ use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use alloc::string::String;
 use alloc::vec::Vec;
+use crate::ut::FuncType;
 
 pub trait LoaderBackend {
     /// custom error type
@@ -33,7 +34,7 @@ pub trait LoaderBackend {
     
     
     /// find a exported function in a module
-    fn get_proc_address(&mut self, module: &ModuleLoaded, proc_name: &str) -> Result<u64, Self::E>;
+    fn get_proc_address(&mut self, module: &ModuleLoaded, proc_name: FuncType) -> Result<u64, Self::E>;
 
     fn resolve_sys_path(&mut self, dll_name: &str) -> Result<String, Self::E>;
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Self::E>;

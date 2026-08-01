@@ -15,6 +15,7 @@ use crate::Ldr;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::option::{LdrOption, UseLoadedModule};
+use crate::ut::FuncType;
 
 fn memory_protect_to_page_protection(protect: MemoryProtect) -> PageProtection {
     match protect {
@@ -82,10 +83,16 @@ impl LoaderBackend for ProcessMapper {
 
     /// This implementation is only an example and should not be used in production.
     /// When using the process mapper, you must enable
-    /// [ParseExport](crate::option::UseLoadedModule::ParseExport) instead of calling this function.
-    fn get_proc_address(&mut self, module: &ModuleLoaded, proc_name: &str) -> Result<u64, Self::E> {
+    /// [ParseExport](UseLoadedModule::ParseExport) instead of calling this function.
+    fn get_proc_address(&mut self, module: &ModuleLoaded, proc_name: FuncType) -> Result<u64, Self::E> {
+
         unsafe {
-            let addr = GetProcAddress(module.base_addr as _, format!("{proc_name}\0").as_mut_ptr());
+            let addr = GetProcAddress(module.base_addr as _, {
+                match proc_name {
+                    FuncType::Name(name) => format!("{name}\0").as_ptr() as _,
+                    FuncType::Ordinal(ord) => ord as _,
+                }
+            });
             if addr.is_none() {
                 return Err(std::io::Error::last_os_error());
             }
@@ -118,7 +125,7 @@ impl LoaderBackend for ProcessMapper {
         std::fs::read(path)
     }
 
-    fn virtual_free(&mut self, addr: u64, size: usize) -> Result<(), Self::E> {
+    fn virtual_free(&mut self, _addr: u64, _size: usize) -> Result<(), Self::E> {
         Ok(())
     }
 

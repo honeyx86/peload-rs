@@ -1,9 +1,9 @@
+#![feature(str_as_str)]
 #![no_std]
 extern crate alloc;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::offset_of;
-use goblin::pe::export::Export;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
 use goblin::pe::relocation::RelocationData;
@@ -14,6 +14,7 @@ use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::memory::pe::{ImageRelocationType, SectionCharacteristic};
 use crate::option::{LdrOption, LoadModuleMethod, UseLoadedModule};
+use crate::ut::{get_export_with_export_table, FuncType, resolve_func, DLL_PROCESS_ATTACH};
 
 pub mod err;
 pub mod backend;
@@ -23,7 +24,7 @@ pub mod ldrdef;
 pub mod allc;
 #[cfg(feature = "process")]
 pub mod process;
-
+pub mod ut;
 
 #[derive(Clone)]
 pub struct LdrModule {
@@ -37,11 +38,10 @@ pub struct LdrModule {
     entry_point: u32,
 }
 
-fn get_export_with_export_table(pe: &PE, func: &str) -> Option<u64> {
-    let export = pe.exports.iter().find(|e| e.name.map(|name| name == func).unwrap_or(false)).map(|e|e)?;
-}
 
-const DLL_PROCESS_ATTACH: u32 = 1;
+type LoadedSysModule = Option<(Vec<ModuleLoaded>, UseLoadedModule)>;
+
+
 
 impl LdrModule {
     fn pe<E>(&self) -> Result<PE<'_>, LdrError<E>> {
@@ -77,9 +77,9 @@ impl LdrModule {
     pub fn entry_point(&self) -> u64 {
         self.base_addr + self.entry_point as u64
     }
-    pub fn get_exported_function_by_name<E>(&self, func: &str) -> Result<Option<u64>, LdrError<E>> {
-        let pe = self.pe::<E>()?;
-        Ok(get_export_with_export_table(&pe.exports, func).map(|a|a + self.base_addr))
+    pub fn get_exported_function_by_name<T: LoaderBackend>(&self, mapper: &mut T, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_opt: &LdrOption) -> Result<Option<u64>, LdrError<T::E>> {
+        let pe = self.pe()?;
+        Ok(get_export_with_export_table(mapper, self.base_addr, &pe, func, history_modules, loaded_sys_module, map_opt)?)
     }
     
     fn map_relocation<T: LoaderBackend>(&self, mapper: &mut T, rel: Option<RelocationData>) -> Result<(), LdrError<T::E>>{
@@ -103,61 +103,24 @@ impl LdrModule {
         }
         Ok(())
     }
-    
-    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: Option<(Vec<ModuleLoaded>, UseLoadedModule)>, map_option: &LdrOption) -> Result<(), LdrError<T::E>> {
+
+    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule, map_option: &LdrOption) -> Result<(), LdrError<T::E>> {
         extern crate std;
         history_module.push(self.clone());
 
         for import in &import {
             let addr_import = self.base_address() + import.offset as u64;
-            let target_addr;
-            if let Some((loaded_module, map)) = &loaded_sys_module
-                && let Some(module) = loaded_module.iter().find(|m|m.module_name.to_lowercase() == import.dll.to_lowercase()) {
-                match map {
-                    UseLoadedModule::GetProdAddr => target_addr = Some(mapper.get_proc_address(module, &import.name).map_err(LdrError::GetProcAddressError)?),
-                    UseLoadedModule::ParseExport => {
-                        let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
-                        let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
-                        let pe = PE::parse(&bytes)?;
-                        target_addr = get_export_with_export_table(&pe.exports, &import.name).map(|e|e + module.base_addr)
-                    }
-                }
-            }
-            else if let Some(module) = history_module.iter().find(|e| e.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&import.dll))) {
-                target_addr = module.get_exported_function_by_name(&import.name)?;
-            }
-            else {
-                match map_option.load_module.ok_or(LdrError::NotImportDllFinded)? {
-                    LoadModuleMethod::Manually => {
-                        let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
-                        let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
-                        let mapped = Self::map_new_module(mapper, history_module, bytes, Some(path), Some(import.name.to_string()), map_option)?;
-                        target_addr = mapped.get_exported_function_by_name(&import.name)?;
-                    }
-                    LoadModuleMethod::CustomLoad => {
-                        let base = mapper.load_library(import.dll).map_err(|e| LdrError::LoadLibraryError(e))?;
-                        if let Some(base) = base {
-                            let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
-                            let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
-                            let pe = PE::parse(&bytes)?;
-                            target_addr = get_export_with_export_table(&pe.exports, &import.name).map(|e|e + base)
-                        } else {
-                            let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
-                            let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
-                            let mapped = Self::map_new_module(mapper, history_module, bytes, Some(path), Some(import.name.to_string()), map_option)?;
-                            target_addr = mapped.get_exported_function_by_name(&import.name)?;
-                        }
-                    }
-                }
-            }
-
-            std::println!("target = {:#x} - {} - {:#x}", target_addr.unwrap_or_default(), import.name, import.offset);
+            let func_type = if import.name.is_empty() {
+                FuncType::Ordinal(import.ordinal)
+            } else {
+                FuncType::Name(import.name.as_str())
+            };
+            let target_addr = resolve_func(mapper, import.dll, func_type, history_module, &loaded_sys_module, map_option)?.ok_or(LdrError::NotImportDllFinded)?;
+            std::println!("target = {:#x} - {} - {:#x}", target_addr, import.name, import.offset);
             if self.is_64() {
-                let target_addr = target_addr.ok_or(LdrError::NotImportDllFinded)?;
                 mapper.write_memory_t(addr_import, target_addr).map_err(LdrError::WriteMemoryError)?;
             } else {
-                let target_addr = target_addr.ok_or(LdrError::NotImportDllFinded)? as u32;
-                mapper.write_memory_t(addr_import, target_addr).map_err(LdrError::WriteMemoryError)?;
+                mapper.write_memory_t(addr_import, target_addr as u32).map_err(LdrError::WriteMemoryError)?;
             }
         }
         Ok(())
@@ -276,9 +239,6 @@ pub struct Ldr<T: LoaderBackend> {
 
 
 impl<T: LoaderBackend> Ldr<T> {
-    pub fn get_exported_function_by_name(&self, func: &str) -> Result<Option<u64>, LdrError<T::E>> {
-        self.ldr.get_exported_function_by_name(func)
-    }
 
     pub fn new_from_static_bytes(mapper: T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption) -> Result<Self, LdrError<T::E>> {
         let mut historic = Vec::new();
