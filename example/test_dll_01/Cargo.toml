@@ -1,0 +1,33 @@
+[package]
+name = "test_dll"
+version = "0.1.0"
+edition = "2024"
+
+
+[lib]
+crate-type = ["cdylib"]
+
+
+[profile.release]
+panic = "abort"
+
+[dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"
+] }
+
+[dependencies.winapi]
+version = "0.3.9"
+features = ["winuser", "handleapi", "consoleapi", "processthreadsapi", "fileapi", "winnt", "processenv", "shellapi", "securitybaseapi", "wincon", "dwmapi", "uxtheme", "d3d11", "d3d11_1", "d3d11sdklayers", "d3dcommon", "ioapiset", "winerror", "windef", "minwindef", "wingdi"]
+
+
+
+
+[build]
+rustflags = [
+    "-C", "link-arg=/guard:cf-",
+    "-C", "link-arg=/safeseh:no",
+    "-C", "link-arg=/dynamicbase:no",
+    "-C", "link-arg=/nxcompat:no",
+]
