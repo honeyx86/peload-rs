@@ -12,7 +12,7 @@ use crate::err::LdrError;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::memory::pe::{ImageRelocationType, SectionCharacteristic};
-use crate::option::{LdrOption, UseLoadedModule};
+use crate::option::{LdrOption, LoadModuleMethod, UseLoadedModule};
 
 pub mod err;
 pub mod backend;
@@ -23,6 +23,10 @@ pub mod allc;
 #[cfg(feature = "process")]
 pub mod process;
 
+
+
+
+
 #[derive(Clone)]
 pub struct LdrModule {
     name: Option<String>,
@@ -32,6 +36,7 @@ pub struct LdrModule {
     base_addr: u64,
     img_size: usize,
     img_base: u64,
+    entry_point: u32,
 }
 
 
@@ -43,6 +48,7 @@ fn get_export_with_export_table(pe: &[Export], func: &str) -> Option<u64> {
 }
 
 const DLL_PROCESS_ATTACH: u32 = 1;
+
 
 impl LdrModule {
     fn pe<E>(&self) -> Result<PE<'_>, LdrError<E>> {
@@ -75,6 +81,9 @@ impl LdrModule {
         self.img_size
     }
 
+    pub fn entry_point(&self) -> u64 {
+        self.base_addr + self.entry_point as u64
+    }
     pub fn get_exported_function_by_name<E>(&self, func: &str) -> Result<Option<u64>, LdrError<E>> {
         let pe = self.pe::<E>()?;
         Ok(get_export_with_export_table(&pe.exports, func))
@@ -123,13 +132,29 @@ impl LdrModule {
             else if let Some(module) = history_module.iter().find(|e| e.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&import.dll))) {
                 target_addr = module.get_exported_function_by_name(&import.name)?;
             }
-            else if map_option.manual_load_module {
-                let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
-                let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
-                let mapped = Self::map_new_module(mapper, history_module, bytes, Some(path), Some(import.name.to_string()), map_option)?;
-                target_addr = mapped.get_exported_function_by_name(&import.name)?;
-            } else {
-                return Err(LdrError::NotImportDllFinded)
+            else {
+                match map_option.load_module.ok_or(LdrError::NotImportDllFinded)? {
+                    LoadModuleMethod::Manually => {
+                        let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
+                        let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
+                        let mapped = Self::map_new_module(mapper, history_module, bytes, Some(path), Some(import.name.to_string()), map_option)?;
+                        target_addr = mapped.get_exported_function_by_name(&import.name)?;
+                    }
+                    LoadModuleMethod::CustomLoad => {
+                        let base = mapper.load_library(import.dll).map_err(|e| LdrError::LoadLibraryError(e))?;
+                        if let Some(base) = base {
+                            let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
+                            let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
+                            let pe = PE::parse(&bytes)?;
+                            target_addr = get_export_with_export_table(&pe.exports, &import.name).map(|e|e + base)
+                        } else {
+                            let path = mapper.resolve_sys_path(import.dll).map_err(LdrError::ResolveSysPathError)?;
+                            let bytes = mapper.read_file(&path).map_err(LdrError::ReadFileError)?;
+                            let mapped = Self::map_new_module(mapper, history_module, bytes, Some(path), Some(import.name.to_string()), map_option)?;
+                            target_addr = mapped.get_exported_function_by_name(&import.name)?;
+                        }
+                    }
+                }
             }
 
             if !self.is_64() {
@@ -182,6 +207,7 @@ impl LdrModule {
     }
 
 
+
     pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption) -> Result<LdrModule, LdrError<T::E>> {
         let pe = PE::parse(&bytes)?;
         let opt_header = pe.header.optional_header.ok_or(LdrError::NotOptHeader)?;
@@ -191,7 +217,7 @@ impl LdrModule {
             let sec_car = SectionCharacteristic::from_bits(sec.characteristics).ok_or(LdrError::CaracteristicInvalid)?;
             let mut sec_protect = MemoryProtect::ExecuteReadWrite;
             if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_EXECUTE) {
-                if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) && sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) && !map_option.not_rw_section {
+                if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) && sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) && !map_option.not_xw_section {
                     sec_protect = MemoryProtect::ExecuteReadWrite;
                 } else if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) {
                     sec_protect = MemoryProtect::ReadExecute;
@@ -199,7 +225,7 @@ impl LdrModule {
             } else if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) && sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) {
                 sec_protect = MemoryProtect::ReadWrite;
             } else {
-                if map_option.not_rw_section {
+                if map_option.not_xw_section {
                     sec_protect = match sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_EXECUTE) {
                         true => MemoryProtect::ReadExecute,
                         false => MemoryProtect::ReadWrite,
@@ -229,6 +255,7 @@ impl LdrModule {
             is_64: pe.is_64,
             img_size,
             img_base: pe.image_base,
+            entry_point: pe.entry,
         };
         
         ldr.map_relocation(mapper, pe.relocation_data)?;
@@ -243,7 +270,7 @@ impl LdrModule {
 pub struct Ldr<T: LoaderBackend> {
     ldr: LdrModule,
     mapper: T,
-    manual_loaded_module: Vec<LdrModule>,
+    modules: Vec<LdrModule>,
 }
 
 
@@ -259,15 +286,23 @@ impl<T: LoaderBackend> Ldr<T> {
         let mut mapper = mapper;
         let ldr = LdrModule::map_new_module(&mut mapper, &mut historic, bytes, full_path, name, map_option)?;
         Ok(Self {
-            mapper, ldr, manual_loaded_module: historic
+            mapper, ldr, modules: historic
         })
+    }
+
+    pub fn entry_point(&self) -> u64 {
+        self.ldr.entry_point()
+    }
+    pub fn execute_dllmain(&mut self, reason: u32, reserved: u64) -> Result<i32, LdrError<T::E>> {
+        let entry = self.entry_point();
+        self.ldr.execute_dll_main(&mut self.mapper, entry, reason, reserved)
     }
 }
 
 
 impl<T: LoaderBackend> Drop for Ldr<T> {
     fn drop(&mut self) {
-        for module in &self.manual_loaded_module {
+        for module in &self.modules {
             let _ = self.mapper.virtual_free(module.base_addr, module.img_size);
         }
     }
@@ -282,7 +317,8 @@ pub mod tests {
     use std::println;
     use winproc_rs::{Process, ProcessAccess};
     use crate::Ldr;
-    use crate::option::{LdrOption, UseLoadedModule};
+    use crate::option::{LdrOption, LoadModuleMethod, TlsOption, UseLoadedModule};
+    use crate::process::ProcessMapper;
 
     #[test]
     fn main_test() {
@@ -291,8 +327,14 @@ pub mod tests {
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
         let mut option = LdrOption::default();
         option.use_loaded_module = Some(UseLoadedModule::ParseExport);
-        let ldr = Ldr::<Process>::new_from_static_bytes(process, target_dll, None, None, &option).unwrap();
-        println!("ldr = {:#x}", ldr.ldr.base_addr)
+        option.load_module = Some(LoadModuleMethod::CustomLoad);
+        option.not_xw_section = true;
+        option.map_unwind = true;
+        let proc_map = ProcessMapper::new(process);
+        let mut ldr = proc_map.map_process(target_dll, None, None, option).unwrap();
+        println!("ldr = {:#x}", ldr.ldr.base_addr);
+        let res = ldr.execute_dllmain(1, 0xdead).unwrap();
+        println!("res = {:#x}", res);
     }
 }
 

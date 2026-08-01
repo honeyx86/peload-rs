@@ -14,6 +14,7 @@ pub enum LdrError<T> {
     ReadFileError(T),
     ExecError(T),
     VirtualFreeError(T),
+    LoadLibraryError(T),
     NotImportDllFinded,
 }
 
@@ -42,6 +43,7 @@ impl<T: core::fmt::Debug> core::fmt::Debug for LdrError<T> {
             Self::ExecError(e) => f.debug_tuple("ExecError").field(e).finish(),
             Self::VirtualFreeError(e) => f.debug_tuple("VirtualFreeError").field(e).finish(),
             Self::NotImportDllFinded => f.write_str("NotImportDllFinded"),
+            Self::LoadLibraryError(e) => f.debug_tuple("LoadLibraryError").field(e).finish(),
         }
     }
 }

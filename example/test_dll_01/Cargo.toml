@@ -23,11 +23,17 @@ features = ["winuser", "handleapi", "consoleapi", "processthreadsapi", "fileapi"
 
 
 
-
 [build]
 rustflags = [
     "-C", "link-arg=/guard:cf-",
     "-C", "link-arg=/safeseh:no",
     "-C", "link-arg=/dynamicbase:no",
     "-C", "link-arg=/nxcompat:no",
+    "-C", "llvm-args=-disable-tls",
+]
+
+
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=-crt-static",
 ]

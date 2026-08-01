@@ -12,10 +12,17 @@ pub struct TlsOption {
     pub execute_callback: bool,
 }
 
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
+pub enum LoadModuleMethod {
+    Manually,
+    CustomLoad,
+}
+
 #[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug, Default)]
 pub struct LdrOption {
-    pub not_rw_section: bool,
+    pub not_xw_section: bool,
     pub use_loaded_module: Option<UseLoadedModule>,
-    pub manual_load_module: bool,
+    pub load_module: Option<LoadModuleMethod>,
     pub tls_option: Option<TlsOption>,
+    pub map_unwind: bool,
 }

@@ -39,4 +39,26 @@ pub trait LoaderBackend {
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Self::E>;
     fn virtual_free(&mut self, addr: u64, size: usize) -> Result<(), Self::E>;
     fn execute(&mut self, addr: u64, arg1: u64) -> Result<i32, Self::E>;
+    /// Attempts to load a library using a custom external loader.
+    ///
+    /// This function is called before the internal loader tries to map the DLL.
+    /// Implementations can provide their own loading mechanism (for example, using
+    /// an existing module already loaded in the process).
+    ///
+    /// Returns:
+    /// - `Ok(Some(address))` if the library was successfully loaded externally.
+    ///   The returned address must be the base address of the loaded module.
+    /// - `Ok(None)` if the library was not loaded externally and the caller should
+    ///   proceed with the default loading process.
+    /// - `Err(error)` if an error occurred while attempting to load the library.
+    fn load_library(&mut self, dll: &str) -> Result<Option<u64>, Self::E>;
+
+    /// Releases a library previously loaded by [`Self::load_library`].
+    ///
+    /// The provided address is the base address returned by `load_library`.
+    ///
+    /// This function is only called for libraries that were successfully loaded
+    /// through the external loading mechanism.
+    fn free_library(&mut self, dll: u64) -> Result<(), Self::E>;
+
 }
