@@ -2,6 +2,7 @@
 extern crate alloc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::mem::offset_of;
 use goblin::pe::export::Export;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
@@ -24,9 +25,6 @@ pub mod allc;
 pub mod process;
 
 
-
-
-
 #[derive(Clone)]
 pub struct LdrModule {
     name: Option<String>,
@@ -39,16 +37,11 @@ pub struct LdrModule {
     entry_point: u32,
 }
 
-
-
-
-
-fn get_export_with_export_table(pe: &[Export], func: &str) -> Option<u64> {
-    pe.iter().find(|e| e.name.map(|name| name == func).unwrap_or(false)).map(|e|e.rva as u64)
+fn get_export_with_export_table(pe: &PE, func: &str) -> Option<u64> {
+    let export = pe.exports.iter().find(|e| e.name.map(|name| name == func).unwrap_or(false)).map(|e|e)?;
 }
 
 const DLL_PROCESS_ATTACH: u32 = 1;
-
 
 impl LdrModule {
     fn pe<E>(&self) -> Result<PE<'_>, LdrError<E>> {
@@ -86,7 +79,7 @@ impl LdrModule {
     }
     pub fn get_exported_function_by_name<E>(&self, func: &str) -> Result<Option<u64>, LdrError<E>> {
         let pe = self.pe::<E>()?;
-        Ok(get_export_with_export_table(&pe.exports, func))
+        Ok(get_export_with_export_table(&pe.exports, func).map(|a|a + self.base_addr))
     }
     
     fn map_relocation<T: LoaderBackend>(&self, mapper: &mut T, rel: Option<RelocationData>) -> Result<(), LdrError<T::E>>{
@@ -112,10 +105,11 @@ impl LdrModule {
     }
     
     fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: Option<(Vec<ModuleLoaded>, UseLoadedModule)>, map_option: &LdrOption) -> Result<(), LdrError<T::E>> {
+        extern crate std;
         history_module.push(self.clone());
 
         for import in &import {
-            let addr_import = self.base_address() + import.rva as u64;
+            let addr_import = self.base_address() + import.offset as u64;
             let target_addr;
             if let Some((loaded_module, map)) = &loaded_sys_module
                 && let Some(module) = loaded_module.iter().find(|m|m.module_name.to_lowercase() == import.dll.to_lowercase()) {
@@ -157,7 +151,8 @@ impl LdrModule {
                 }
             }
 
-            if !self.is_64() {
+            std::println!("target = {:#x} - {} - {:#x}", target_addr.unwrap_or_default(), import.name, import.offset);
+            if self.is_64() {
                 let target_addr = target_addr.ok_or(LdrError::NotImportDllFinded)?;
                 mapper.write_memory_t(addr_import, target_addr).map_err(LdrError::WriteMemoryError)?;
             } else {
@@ -178,6 +173,10 @@ impl LdrModule {
             pub reserved: u64,
             pub target_addr: u64,
         }
+        const _: () = assert!(offset_of!(DllMainArg, target_addr) == 0x18);
+        const _: () = assert!(offset_of!(DllMainArg, reserved) == 0x10);
+        const _: () = assert!(offset_of!(DllMainArg, reason) == 0x8);
+        const _: () = assert!(offset_of!(DllMainArg, base_addr) == 0);
         let arg_alloc = mapper.alloc(size_of::<DllMainArg>(), MemoryProtect::ReadWrite).map_err(|e|LdrError::AllocError(e))?;
         let arg = DllMainArg { base_addr: self.base_address(), reason: reason as u64, reserved, target_addr };
         mapper.write_memory_t(arg_alloc, arg).map_err(|e|LdrError::WriteMemoryError(e))?;
@@ -291,6 +290,8 @@ impl<T: LoaderBackend> Ldr<T> {
     }
 
     pub fn entry_point(&self) -> u64 {
+        extern crate std;
+        std::println!("{:#x} - {:#x}", self.ldr.entry_point(), self.ldr.entry_point);
         self.ldr.entry_point()
     }
     pub fn execute_dllmain(&mut self, reason: u32, reserved: u64) -> Result<i32, LdrError<T::E>> {
@@ -322,8 +323,7 @@ pub mod tests {
 
     #[test]
     fn main_test() {
-        let process = Process::find_from_name("Notepad.exe").unwrap();
-        let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
+        let process = Process::current();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
         let mut option = LdrOption::default();
         option.use_loaded_module = Some(UseLoadedModule::ParseExport);
