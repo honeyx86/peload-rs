@@ -281,15 +281,16 @@ pub mod tests {
     use crate::option::{LdrOption, LoadModuleMethod, TlsOption, UseLoadedModule};
     use crate::process::ProcessMapper;
 
+
     #[test]
     fn main_test() {
-        let process = Process::current();
+        let process = Process::find_from_name("Notepad.exe").unwrap();
+        let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
         let mut option = LdrOption::default();
         option.use_loaded_module = Some(UseLoadedModule::ParseExport);
         option.load_module = Some(LoadModuleMethod::CustomLoad);
         option.not_xw_section = true;
-        option.map_unwind = true;
         let proc_map = ProcessMapper::new(process);
         let mut ldr = proc_map.map_process(target_dll, None, None, option).unwrap();
         println!("ldr = {:#x}", ldr.ldr.base_addr);
