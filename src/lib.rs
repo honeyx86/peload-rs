@@ -1,6 +1,5 @@
 #![no_std]
 extern crate alloc;
-
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use goblin::pe::export::Export;
@@ -21,6 +20,8 @@ pub mod memory;
 pub mod option;
 pub mod ldrdef;
 pub mod allc;
+#[cfg(feature = "process")]
+pub mod process;
 
 #[derive(Clone)]
 pub struct LdrModule {
@@ -119,7 +120,7 @@ impl LdrModule {
                     }
                 }
             }
-            else if let Some(module) = history_module.iter().find(|e|e.name.as_ref().map(|e|e.to_lowercase()) == Some(import.dll.to_lowercase())) {
+            else if let Some(module) = history_module.iter().find(|e| e.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&import.dll))) {
                 target_addr = module.get_exported_function_by_name(&import.name)?;
             }
             else if map_option.manual_load_module {
@@ -277,6 +278,9 @@ impl<T: LoaderBackend> Drop for Ldr<T> {
 #[cfg(test)]
 pub mod tests {
     use goblin::pe::PE;
+    extern crate std;
+    use std::println;
+    use crate::Ldr;
 
     #[test]
     fn main_test() {
