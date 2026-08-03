@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use winproc_rs::memory::{AllocationType, PageFlags, PageProtect, PageProtection, VirtualFreeFlags};
 use winproc_rs::Process;
-use winproc_rs::thread::{ContextFlags64, ThreadCreationFlags};
+use winproc_rs::thread::{ThreadCreationFlags};
 use winproc_rs::windows_sys::Win32::Foundation::FreeLibrary;
 use winproc_rs::windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExA, DONT_RESOLVE_DLL_REFERENCES, GetModuleFileNameA, GetModuleHandleA};
 use crate::backend::LoaderBackend;
@@ -28,16 +28,17 @@ fn memory_protect_to_page_protection(protect: MemoryProtect) -> PageProtection {
 }
 
 
-pub struct ProcessMapper(Process);
+pub struct ProcessMapper(Process, bool /* not_xw */);
 
 impl ProcessMapper {
     pub const fn new(process: Process) -> Self {
-        Self(process)
+        Self(process, false)
     }
-    pub fn map_process(self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: &mut LdrOption<Self>) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
+    pub fn map_process(mut self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: & mut LdrOption<Self>) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
         if let Some(use_ld) = &mut option.use_loaded_module {
             use_ld.get_export_method = GetExportMethod::ParseExport;
         }
+        self.1 = option.section_protection.not_xw();
         Ldr::new_from_static_bytes(self, bytes, full_path, name, &option)
     }
 
@@ -134,18 +135,51 @@ impl LoaderBackend for ProcessMapper {
     }
 
     fn execute(&mut self, addr: u64, arg: hashbrown::HashMap<MfsRegister, u64>) -> Result<i32, Self::E> {
-        let thread = self.0.create_remote_thread(0, addr, 0, ThreadCreationFlags::CREATE_SUSPENDED)?;
-        let mut ctx = thread.get_thread_context(ContextFlags64::FULL.bits())?;
-        for (reg, value) in arg {
+        #[repr(C)]
+        #[derive(Default)]
+        pub struct ArgStub {
+            rcx: u64,
+            rdx: u64,
+            r8: u64,
+            r9: u64,
+            target: u64,
+        }
+        let alloc_type = AllocationType::MEM_COMMIT | AllocationType::MEM_RESERVE;
+        let page_protect = PageProtection::new(PageProtect::PageReadwrite, PageFlags::empty());
+        let flag_free = VirtualFreeFlags::MEM_RELEASE | VirtualFreeFlags::MEM_DECOMMIT;
+        let arg_mem = self.0.virtual_alloc(None, size_of::<ArgStub>(), alloc_type, page_protect, flag_free)?;
+        let mut arg_stub = ArgStub {
+            target: addr,
+            ..ArgStub::default()
+        };
+        for (reg, val) in arg {
             match reg {
-                MfsRegister::Rcx => ctx.Rcx = value,
-                MfsRegister::Rdx => ctx.Rdx = value,
-                MfsRegister::R8  => ctx.R8  = value,
-                MfsRegister::R9  => ctx.R9  = value,
+                MfsRegister::Rcx => arg_stub.rcx = val,
+                MfsRegister::Rdx => arg_stub.rdx = val,
+                MfsRegister::R8 => arg_stub.r8 = val,
+                MfsRegister::R9 => arg_stub.r9 = val,
             }
         }
-        thread.set_thread_context(&ctx)?;
-        thread.wait(0xFFFFFFFF)?;
+        arg_mem.write_t(arg_stub)?;
+
+        let shellcode = b"\x49\x89\xCA\x49\x8B\x0A\x49\x8B\x52\x08\x4D\x8B\x42\x10\x4D\x8B\x4A\x18\x41\xFF\x62\x20";
+        let shellmem = {
+            match self.1 {
+                true => {
+                    let shellmem = self.0.virtual_alloc(None, shellcode.len(), alloc_type, page_protect, flag_free)?;
+                    shellmem.write(shellcode)?;
+                    self.0.virtual_protect_ex(shellmem.base(), shellmem.size(), PageProtection::new(PageProtect::PageExecuteRead, PageFlags::empty()))?;
+                    shellmem
+                }
+                false => {
+                    let shellmem = self.0.virtual_alloc(None, shellcode.len(), alloc_type, PageProtection::new(PageProtect::PageExecuteReadwrite, PageFlags::empty()), flag_free)?;
+                    shellmem.write(shellcode)?;
+                    shellmem
+                }
+            }
+        };
+        let thread = self.0.create_remote_thread(0, shellmem.base(), arg_mem.base(), ThreadCreationFlags::CREATE_IMMEDIATE)?;
+        thread.wait(u32::MAX)?;
         Ok(thread.status()? as i32)
     }
 }

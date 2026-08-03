@@ -154,8 +154,8 @@ impl LdrModule {
     pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64) -> LdrResult<i32, T> {
         let mut arg = HashMap::new();
         arg.insert(MfsRegister::Rcx, self.base_addr);
-        arg.insert(MfsRegister::R8, reason as u64);
-        arg.insert(MfsRegister::R9, reserved);
+        arg.insert(MfsRegister::Rdx, reason as u64);
+        arg.insert(MfsRegister::R8, reserved);
         let res = mapper.execute(target_addr, arg).map_err(|e|LdrError::ExecError(e))?;
         Ok(res)
     }
@@ -334,7 +334,7 @@ pub mod tests {
     extern crate std;
     use std::println;
     use winproc_rs::{Process, ProcessAccess};
-    use crate::option::{LdrOption, GetExportMethod, UseLoadedModule};
+    use crate::option::{LdrOption, GetExportMethod, UseLoadedModule, SectionProtectOption};
     use crate::process::ProcessMapper;
 
 
