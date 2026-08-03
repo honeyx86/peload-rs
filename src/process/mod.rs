@@ -34,7 +34,7 @@ impl ProcessMapper {
     pub const fn new(process: Process) -> Self {
         Self(process)
     }
-    pub fn map_process(self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: LdrOption) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
+    pub fn map_process(self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: LdrOption<Self>) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
         let mut option = option;
         option.use_loaded_module = Some(UseLoadedModule::ParseExport);
         Ldr::new_from_static_bytes(self, bytes, full_path, name, &option)
@@ -48,7 +48,7 @@ impl LoaderBackend for ProcessMapper {
     }
 
     fn write_memory(&mut self, addr: u64, buf: &[u8]) -> Result<(), Self::E> {
-        Ok(self.0.write_process_memory(addr, buf).map(|_|()).unwrap())
+        Ok(self.0.write_process_memory(addr, buf).map(|_|())?)
     }
 
     fn alloc(&mut self, size: usize, protect: MemoryProtect) -> Result<u64, Self::E> {
@@ -62,12 +62,6 @@ impl LoaderBackend for ProcessMapper {
 
 
     fn free(&mut self, _addr: u64, _size: usize) -> Result<(), Self::E> {
-        Ok(())
-    }
-
-    fn virtual_protect(&mut self, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), Self::E> {
-        let page_protect = memory_protect_to_page_protection(protect);
-        self.0.virtual_protect_ex(addr, size, page_protect)?;
         Ok(())
     }
 

@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use goblin::pe::export::{Export, Reexport};
 use goblin::pe::PE;
 use crate::backend::LoaderBackend;
-use crate::{LdrModule, LoadedSysModule};
+use crate::{LdrModule, LdrResult, LoadedSysModule};
 use crate::err::LdrError;
 use crate::option::{LdrOption, LoadModuleMethod, UseLoadedModule};
 
@@ -20,7 +20,7 @@ pub const DLL_PROCESS_ATTACH: u32 = 1;
 
 
 
-pub fn get_export_with_export_table<T: LoaderBackend>(mapper: &mut T, base_dll: u64, pe: &PE, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_opt: &LdrOption) -> Result<Option<u64>, LdrError<T::E>> {
+pub fn get_export_with_export_table<T: LoaderBackend>(mapper: &mut T, base_dll: u64, pe: &PE, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_opt: &LdrOption<T>) -> LdrResult<Option<u64>, T> {
     if let Some(exp_data) = &pe.export_data {
         let ordi_base = exp_data.export_directory_table.ordinal_base;
         let all_ord = &exp_data.export_ordinal_table;
@@ -57,7 +57,7 @@ pub enum FuncType<'a> {
     Name(&'a str),
 }
 
-pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: FuncType, history_module: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_option: &LdrOption) -> Result<Option<u64>, LdrError<T::E>> {
+pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: FuncType, history_module: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_option: &LdrOption<T>) -> LdrResult<Option<u64>, T> {
     let dll_name = rdll_name.to_lowercase();
     let resolved = mapper.resolve_sys_path(&rdll_name).map_err(|e|LdrError::ResolveSysPathError(e))?.to_lowercase();
     if let Some((loaded_module, map)) = &loaded_sys_module

@@ -78,7 +78,7 @@ impl LdrModule {
     pub fn entry_point(&self) -> u64 {
         self.base_addr + self.entry_point as u64
     }
-    pub fn get_exported_function_by_name<T: LoaderBackend>(&self, mapper: &mut T, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_opt: &LdrOption) -> Result<Option<u64>, LdrError<T::E>> {
+    pub fn get_exported_function_by_name<T: LoaderBackend>(&self, mapper: &mut T, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_opt: &LdrOption<T>) -> Result<Option<u64>, LdrError<T::E>> {
         let pe = self.pe()?;
         Ok(get_export_with_export_table(mapper, self.base_addr, &pe, func, history_modules, loaded_sys_module, map_opt)?)
     }
@@ -111,7 +111,7 @@ impl LdrModule {
         Ok(())
     }
 
-    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule, map_option: &LdrOption) -> LdrResult<(), T> {
+    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule, map_option: &LdrOption<T>) -> LdrResult<(), T> {
         history_module.push(self.clone());
 
         for import in &import {
@@ -131,7 +131,24 @@ impl LdrModule {
         Ok(())
     }
 
-    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64) -> LdrResult<i32, T> {
+    pub fn virtual_protect<T: LoaderBackend>(mapper: &mut T, addr: u64, size: usize, mem_protect: MemoryProtect, option: &SectionProtectOption<T>) -> LdrResult<(), T> {
+        match option {
+            SectionProtectOption::ApplyProtect {virtual_protect, not_xw} => {
+                let mem_protect = {
+                    if *not_xw {
+                        mem_protect.patch_execute_write().unwrap_or(mem_protect)
+                    } else {
+                        mem_protect
+                    }
+                };
+                virtual_protect(mapper, addr, size, mem_protect).map_err(LdrError::VirtualProtectError)?;
+            },
+            _ => return Ok(())
+        }
+        Ok(())
+    }
+
+    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64, sec_prot: &SectionProtectOption<T>) -> LdrResult<i32, T> {
         #[repr(C)]
         pub struct DllMainArg {
             pub base_addr: u64,
@@ -148,9 +165,19 @@ impl LdrModule {
         mapper.write_memory_t(arg_alloc, arg).map_err(|e|LdrError::WriteMemoryError(e))?;
 
         let shellcode = [0x49, 0x89, 0xCF, 0x49, 0x8B, 0x0F, 0x49, 0x8B, 0x57, 0x08, 0x4D, 0x8B, 0x47, 0x10, 0x41, 0xFF, 0x67, 0x18];
-        let code_alloc = mapper.alloc(shellcode.len(), MemoryProtect::ReadWrite).map_err(|e|LdrError::AllocError(e))?;
-        mapper.write_memory(code_alloc, &shellcode).map_err(|e|LdrError::WriteMemoryError(e))?;
-        mapper.virtual_protect(code_alloc, shellcode.len(), MemoryProtect::ReadExecute).map_err(|e|LdrError::VirtualProtectError(e))?;
+        let code_alloc = {
+            let initial_protect = if sec_prot.not_xw() {
+                MemoryProtect::ReadWrite
+            } else {
+                MemoryProtect::ExecuteReadWrite
+            };
+            let code_alloc = mapper.alloc(shellcode.len(), initial_protect).map_err(|e|LdrError::AllocError(e))?;
+            mapper.write_memory(code_alloc, &shellcode).map_err(|e|LdrError::WriteMemoryError(e))?;
+            if sec_prot.not_xw() {
+                Self::virtual_protect(mapper, code_alloc, shellcode.len(), MemoryProtect::ReadExecute, sec_prot)?;
+            }
+            code_alloc
+        };
         let res = mapper.execute(code_alloc, arg_alloc).map_err(|e|LdrError::ExecError(e))?;
 
         mapper.free(arg_alloc, size_of::<DllMainArg>()).map_err(|e|LdrError::VirtualFreeError(e))?;
@@ -158,12 +185,12 @@ impl LdrModule {
         Ok(res)
     }
 
-    pub fn map_tls<T: LoaderBackend>(&self, mapper: &mut T, tls_data: Option<TlsData>, ldr_option: &LdrOption) -> Result<(), LdrError<T::E>> {
+    pub fn map_tls<T: LoaderBackend>(&self, mapper: &mut T, tls_data: Option<TlsData>, ldr_option: &LdrOption<T>) -> Result<(), LdrError<T::E>> {
         if let Some(tls_data) = tls_data && let Some(tls_option) = ldr_option.tls_option {
             if tls_option.execute_callback {
                 for callback in tls_data.callbacks {
                     let callback = callback - self.image_base() + self.base_address();
-                    self.execute_dll_main(mapper, callback, DLL_PROCESS_ATTACH, 0)?;
+                    self.execute_dll_main(mapper, callback, DLL_PROCESS_ATTACH, 0, &ldr_option.section_protection)?;
                 }
             }
         }
@@ -227,25 +254,28 @@ impl LdrModule {
         Ok(())
     }
 
-    pub fn map_section_protect<T: LoaderBackend>(&self, mapper: &mut T, sections: &[SectionTable], protect_option: &Option<SectionProtectOption>) -> LdrResult<(), T> {
-        let same_protect = protect_option.map(|s|s.get_same_protect().is_some()).unwrap_or(false);
-        if !same_protect {
-            let not_xw = protect_option.map(|s|s.not_xw()).unwrap_or(false);
-            for sec in sections {
-                let sec_addr = self.base_addr + sec.virtual_address as u64;
-                let sec_size = sec.virtual_size as usize;
-                let sec_char = SectionCharacteristic::from_bits_retain(sec.characteristics);
-                let proct = Self::section_caracteristic_to_memory_protect(sec_char, not_xw).ok_or(LdrError::CaracteristicInvalid)?;
-                mapper.virtual_protect(sec_addr, sec_size, proct).map_err(LdrError::VirtualProtectError)?;
+    pub fn map_section_protect<T: LoaderBackend>(&self, mapper: &mut T, sections: &[SectionTable], protect_option: &SectionProtectOption<T>) -> LdrResult<(), T> {
+        match protect_option {
+            SectionProtectOption::AllSame(_) => return Ok(()),
+            SectionProtectOption::ApplyProtect { virtual_protect, not_xw } => {
+                for sec in sections {
+                    let sec_addr = self.base_addr + sec.virtual_address as u64;
+                    let sec_size = sec.virtual_size as usize;
+                    let sec_char = SectionCharacteristic::from_bits_retain(sec.characteristics);
+                    let proct = Self::section_caracteristic_to_memory_protect(sec_char, *not_xw).ok_or(LdrError::CaracteristicInvalid)?;
+                    virtual_protect(mapper, sec_addr, sec_size, proct).map_err(LdrError::VirtualProtectError)?;
+                }
             }
         }
         Ok(())
     }
-    pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption) -> LdrResult<LdrModule, T> {
+
+
+    pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption<T>) -> LdrResult<LdrModule, T> {
         let pe = PE::parse(&bytes)?;
         let opt_header = pe.header.optional_header.ok_or(LdrError::NotOptHeader)?;
         let img_size = opt_header.windows_fields.size_of_image as usize;
-        let initial_protect = map_option.section_protection.map(|s|s.get_same_protect().unwrap_or(MemoryProtect::ExecuteReadWrite)).unwrap_or(MemoryProtect::ReadWrite);
+        let initial_protect = map_option.section_protection.get_same_protect().unwrap_or(MemoryProtect::ReadWrite);
         let base_addr = mapper.alloc(img_size, initial_protect).map_err(LdrError::AllocError)?;
         let loaded_sys_module = if let Some(map) = map_option.use_loaded_module {
             Some((mapper.get_system_loaded_module().map_err(LdrError::GetLoadedSystemModuleError)?, map))
@@ -282,7 +312,7 @@ pub struct Ldr<T: LoaderBackend> {
 
 impl<T: LoaderBackend> Ldr<T> {
 
-    pub fn new_from_static_bytes(mapper: T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption) -> Result<Self, LdrError<T::E>> {
+    pub fn new_from_static_bytes(mapper: T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption<T>) -> Result<Self, LdrError<T::E>> {
         let mut historic = Vec::new();
         let mut mapper = mapper;
         let ldr = LdrModule::map_new_module(&mut mapper, &mut historic, bytes, full_path, name, map_option)?;
@@ -294,9 +324,9 @@ impl<T: LoaderBackend> Ldr<T> {
     pub fn entry_point(&self) -> u64 {
         self.ldr.entry_point()
     }
-    pub fn execute_dllmain(&mut self, reason: u32, reserved: u64) -> Result<i32, LdrError<T::E>> {
+    pub fn execute_dllmain(&mut self, reason: u32, reserved: u64, section_protect_option: &SectionProtectOption<T>) -> Result<i32, LdrError<T::E>> {
         let entry = self.entry_point();
-        self.ldr.execute_dll_main(&mut self.mapper, entry, reason, reserved)
+        self.ldr.execute_dll_main(&mut self.mapper, entry, reason, reserved, section_protect_option)
     }
 
     pub fn base_address(&self) -> u64 {
@@ -313,7 +343,7 @@ impl<T: LoaderBackend> Ldr<T> {
         } else {
             None
         };
-        self.ldr.get_exported_function_by_name(&mut self.mapper, FuncType::Name(name), &mut self.modules, &loaded_sys_module, &LdrOption::default())
+        self.ldr.get_exported_function_by_name(&mut self.mapper, FuncType::Name(name), &mut self.modules, &loaded_sys_module, &LdrOption::<T>::default())
     }
 }
 

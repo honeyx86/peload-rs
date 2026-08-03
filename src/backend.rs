@@ -57,12 +57,7 @@ pub trait LoaderBackend {
     ///
     /// The region starts at `addr` and has a size of `size` bytes.
     fn free(&mut self, addr: u64, size: usize) -> Result<(), Self::E>;
-
-    /// Applies a memory protection to a memory region.
-    ///
-    /// The protection is applied starting at `addr` for the given `size` using the
-    /// provided [`MemoryProtect`] enum.
-    fn virtual_protect(&mut self, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), Self::E>;
+    
     /// Returns the modules currently loaded in the target environment.
     ///
     /// The returned list contains DLLs loaded by the system or the target process.
