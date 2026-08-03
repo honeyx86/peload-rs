@@ -2,18 +2,20 @@
 #![no_std]
 extern crate alloc;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::offset_of;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
 use goblin::pe::relocation::RelocationData;
+use goblin::pe::section_table::SectionTable;
 use goblin::pe::tls::TlsData;
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::memory::pe::{ImageRelocationType, SectionCharacteristic};
-use crate::option::{LdrOption, UseLoadedModule};
+use crate::option::{LdrOption, SectionProtectOption, UseLoadedModule};
 use crate::ut::{get_export_with_export_table, FuncType, resolve_func, DLL_PROCESS_ATTACH};
 
 pub mod err;
@@ -40,6 +42,7 @@ pub struct LdrModule {
 
 
 type LoadedSysModule = Option<(Vec<ModuleLoaded>, UseLoadedModule)>;
+pub type LdrResult<T, L> = Result<T, LdrError<<L as LoaderBackend>::E>>;
 
 impl LdrModule {
     fn pe<E>(&self) -> Result<PE<'_>, LdrError<E>> {
@@ -79,8 +82,8 @@ impl LdrModule {
         let pe = self.pe()?;
         Ok(get_export_with_export_table(mapper, self.base_addr, &pe, func, history_modules, loaded_sys_module, map_opt)?)
     }
-    
-    fn map_relocation<T: LoaderBackend>(&self, mapper: &mut T, rel: Option<RelocationData>) -> Result<(), LdrError<T::E>>{
+
+    fn map_relocation<T: LoaderBackend>(&self, mapper: &mut T, rel: Option<RelocationData>) -> LdrResult<(), T>{
         if let Some(reloc) = &rel {
             for block in reloc.blocks() {
                 let block = block?;
@@ -108,7 +111,7 @@ impl LdrModule {
         Ok(())
     }
 
-    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule, map_option: &LdrOption) -> Result<(), LdrError<T::E>> {
+    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule, map_option: &LdrOption) -> LdrResult<(), T> {
         history_module.push(self.clone());
 
         for import in &import {
@@ -127,8 +130,8 @@ impl LdrModule {
         }
         Ok(())
     }
-    
-    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64) -> Result<i32, LdrError<T::E>> {
+
+    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64) -> LdrResult<i32, T> {
         #[repr(C)]
         pub struct DllMainArg {
             pub base_addr: u64,
@@ -154,7 +157,7 @@ impl LdrModule {
         mapper.free(code_alloc, shellcode.len()).map_err(|e|LdrError::VirtualFreeError(e))?;
         Ok(res)
     }
-    
+
     pub fn map_tls<T: LoaderBackend>(&self, mapper: &mut T, tls_data: Option<TlsData>, ldr_option: &LdrOption) -> Result<(), LdrError<T::E>> {
         if let Some(tls_data) = tls_data && let Some(tls_option) = ldr_option.tls_option {
             if tls_option.execute_callback {
@@ -167,45 +170,90 @@ impl LdrModule {
         Ok(())
     }
 
-    pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption) -> Result<LdrModule, LdrError<T::E>> {
+    fn raw_protect_map(sec: SectionCharacteristic) -> Option<MemoryProtect> {
+        if sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_EXECUTE) {
+            if sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) && sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) {
+                Some(MemoryProtect::ExecuteReadWrite)
+            } else if sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) {
+                Some(MemoryProtect::ReadExecute)
+            } else if sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) {
+                Some(MemoryProtect::ExecuteWrite)
+            }
+            else {
+                Some(MemoryProtect::Execute)
+            }
+        }
+        else if sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) && sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) {
+            return Some(MemoryProtect::ReadWrite)
+        } else if sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) {
+            return Some(MemoryProtect::Read)
+        } else if sec.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) {
+            return Some(MemoryProtect::Write)
+        } else {
+            None
+        }
+    }
+
+    fn section_caracteristic_to_memory_protect(sec: SectionCharacteristic, not_xw: bool) -> Option<MemoryProtect> {
+        let sec_protect = Self::raw_protect_map(sec);
+        if !not_xw {
+            return sec_protect
+        }
+        if let Some(protect) = sec_protect {
+            return match protect {
+                MemoryProtect::ExecuteReadWrite => Some(MemoryProtect::ReadExecute),
+                m => Some(m)
+            }
+        }
+        sec_protect
+    }
+
+
+    fn map_section<T: LoaderBackend>(&self, mapper: &mut T, sections: &[SectionTable]) -> LdrResult<(), T> {
+        for sec in sections {
+            let sec_addr = self.base_addr + sec.virtual_address as u64;
+            let raw = sec.data(&self.data)?;
+            let mut copy_size = 0;
+            if let Some(data) = raw {
+                copy_size = data.len().min(sec.virtual_size as usize);
+                mapper.write_memory(sec_addr, &data[..copy_size]).map_err(LdrError::WriteMemoryError)?;
+            }
+
+            if sec.virtual_size as usize > copy_size {
+                let zeroed = vec![0u8; sec.virtual_size as usize - copy_size];
+                mapper.write_memory(sec_addr + copy_size as u64, &zeroed).map_err(LdrError::WriteMemoryError)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn map_section_protect<T: LoaderBackend>(&self, mapper: &mut T, sections: &[SectionTable], protect_option: &Option<SectionProtectOption>) -> LdrResult<(), T> {
+        let same_protect = protect_option.map(|s|s.get_same_protect().is_some()).unwrap_or(false);
+        if !same_protect {
+            let not_xw = protect_option.map(|s|s.not_xw()).unwrap_or(false);
+            for sec in sections {
+                let sec_addr = self.base_addr + sec.virtual_address as u64;
+                let sec_size = sec.virtual_size as usize;
+                let sec_char = SectionCharacteristic::from_bits_retain(sec.characteristics);
+                let proct = Self::section_caracteristic_to_memory_protect(sec_char, not_xw).ok_or(LdrError::CaracteristicInvalid)?;
+                mapper.virtual_protect(sec_addr, sec_size, proct).map_err(LdrError::VirtualProtectError)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption) -> LdrResult<LdrModule, T> {
         let pe = PE::parse(&bytes)?;
         let opt_header = pe.header.optional_header.ok_or(LdrError::NotOptHeader)?;
         let img_size = opt_header.windows_fields.size_of_image as usize;
-        let base_addr = mapper.alloc(img_size, MemoryProtect::ReadWrite).map_err(LdrError::AllocError)?;
-        for sec in &pe.sections {
-            let sec_car = SectionCharacteristic::from_bits(sec.characteristics).ok_or(LdrError::CaracteristicInvalid)?;
-            let mut sec_protect = MemoryProtect::ExecuteReadWrite;
-            if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_EXECUTE) {
-                if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) && sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) && !map_option.not_xw_section {
-                    sec_protect = MemoryProtect::ExecuteReadWrite;
-                } else if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) {
-                    sec_protect = MemoryProtect::ReadExecute;
-                }
-            } else if sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_WRITE) && sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_READ) {
-                sec_protect = MemoryProtect::ReadWrite;
-            } else {
-                if map_option.not_xw_section {
-                    sec_protect = match sec_car.contains(SectionCharacteristic::IMAGE_SCN_MEM_EXECUTE) {
-                        true => MemoryProtect::ReadExecute,
-                        false => MemoryProtect::ReadWrite,
-                    };
-                } else {
-                    sec_protect = MemoryProtect::ExecuteReadWrite;
-                }
-            }
-            let sec_addr = base_addr + sec.virtual_address as u64;
-            let sec_size = sec.virtual_size as usize;
-            let sec_data = sec.data(&bytes)?.ok_or(LdrError::NotPeData)?;
-            mapper.write_memory(sec_addr, &sec_data).map_err(LdrError::WriteMemoryError)?;
-            mapper.virtual_protect(sec_addr, sec_size, sec_protect).map_err(LdrError::VirtualProtectError)?;
-        }
-
+        let initial_protect = map_option.section_protection.map(|s|s.get_same_protect().unwrap_or(MemoryProtect::ExecuteReadWrite)).unwrap_or(MemoryProtect::ReadWrite);
+        let base_addr = mapper.alloc(img_size, initial_protect).map_err(LdrError::AllocError)?;
         let loaded_sys_module = if let Some(map) = map_option.use_loaded_module {
             Some((mapper.get_system_loaded_module().map_err(LdrError::GetLoadedSystemModuleError)?, map))
         } else {
             None
         };
 
+        let sections = pe.sections;
         let ldr = LdrModule {
             name,
             full_path,
@@ -216,10 +264,11 @@ impl LdrModule {
             img_base: pe.image_base,
             entry_point: pe.entry,
         };
-        
+        ldr.map_section(mapper, &sections)?;
         ldr.map_relocation(mapper, pe.relocation_data)?;
         ldr.map_iat(mapper, pe.imports, history_module, loaded_sys_module, &map_option)?;
         ldr.map_tls(mapper, pe.tls_data, &map_option)?;
+        ldr.map_section_protect(mapper, &sections, &map_option.section_protection)?;
         Ok(ldr)
     }
 }
@@ -281,20 +330,19 @@ impl<T: LoaderBackend> Drop for Ldr<T> {
 pub mod tests {
     extern crate std;
     use std::println;
-    use winproc_rs::{Process, ProcessAccess};
+    use winproc_rs::Process;
     use crate::option::{LdrOption, LoadModuleMethod, UseLoadedModule};
     use crate::process::ProcessMapper;
 
 
     #[test]
     fn main_test() {
-        let process = Process::find_from_name("Notepad.exe").unwrap();
-        let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
+        let process = Process::current();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
         let mut option = LdrOption::default();
         option.use_loaded_module = Some(UseLoadedModule::ParseExport);
         option.load_module = Some(LoadModuleMethod::CustomLoad);
-        option.not_xw_section = true;
+        option.section_protection = None;
         let proc_map = ProcessMapper::new(process);
         let mut ldr = proc_map.map_process(target_dll, None, None, option).unwrap();
         println!("dll loaded at {:#x}", ldr.base_address());

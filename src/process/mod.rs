@@ -23,7 +23,7 @@ fn memory_protect_to_page_protection(protect: MemoryProtect) -> PageProtection {
         MemoryProtect::ReadExecute => PageProtection::new(PageProtect::PageExecuteRead, PageFlags::empty()),
         MemoryProtect::ExecuteReadWrite => PageProtection::new(PageProtect::PageExecuteReadwrite, PageFlags::empty()),
         MemoryProtect::Read => PageProtection::new(PageProtect::PageReadonly, PageFlags::empty()),
-        MemoryProtect::Execute => panic!("not execute only possible"),
+        _ => panic!("not protect only (execute, write) possible for page protection (x86 impossibility)"),
     }
 }
 
@@ -48,7 +48,7 @@ impl LoaderBackend for ProcessMapper {
     }
 
     fn write_memory(&mut self, addr: u64, buf: &[u8]) -> Result<(), Self::E> {
-        self.0.write_process_memory(addr, buf).map(|_|())
+        Ok(self.0.write_process_memory(addr, buf).map(|_|()).unwrap())
     }
 
     fn alloc(&mut self, size: usize, protect: MemoryProtect) -> Result<u64, Self::E> {
@@ -60,6 +60,10 @@ impl LoaderBackend for ProcessMapper {
         Ok(base)
     }
 
+
+    fn free(&mut self, _addr: u64, _size: usize) -> Result<(), Self::E> {
+        Ok(())
+    }
 
     fn virtual_protect(&mut self, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), Self::E> {
         let page_protect = memory_protect_to_page_protection(protect);
@@ -123,10 +127,6 @@ impl LoaderBackend for ProcessMapper {
 
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Self::E> {
         std::fs::read(path)
-    }
-
-    fn free(&mut self, _addr: u64, _size: usize) -> Result<(), Self::E> {
-        Ok(())
     }
 
     fn execute(&mut self, addr: u64, arg1: u64) -> Result<i32, Self::E> {
