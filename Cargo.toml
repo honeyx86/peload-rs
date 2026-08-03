@@ -15,3 +15,4 @@ goblin = {version = "0.10.7", default-features = false, features = ["pe32", "pe6
 bitflags = { version = "2.13.1", default-features = false }
 num_enum = { version = "0.7.6", default-features = false, features = ["complex-expressions"] }
 winproc-rs = {path = "../winproc-rs"}
+typed-path = {version = "0.12.3", default-features = false}

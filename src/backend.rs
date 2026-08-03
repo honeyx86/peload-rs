@@ -4,7 +4,6 @@ use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use alloc::string::String;
 use alloc::vec::Vec;
-use crate::ut::FuncType;
 
 pub trait LoaderBackend {
     /// Custom error type returned by the backend.
@@ -29,7 +28,6 @@ pub trait LoaderBackend {
         }
     }
 
-
     /// Writes memory to the target environment.
     ///
     /// The implementation must write all bytes from `buf` starting at `addr`.
@@ -46,7 +44,6 @@ pub trait LoaderBackend {
             self.write_memory(addr, buf)
         }
     }
-
     /// Allocates a memory region in the target environment.
     ///
     /// The allocated region must have the requested `size` and memory protection
@@ -67,16 +64,6 @@ pub trait LoaderBackend {
     /// [`UseLoadedModule`] value inside `Some(...)`
     fn get_system_loaded_module(&mut self) -> Result<Vec<ModuleLoaded>, Self::E>;
 
-
-    /// Resolves an exported function address from a loaded dll module (returned by [`LoaderBackend::get_system_loaded_module`])
-    ///
-    /// The provided module comes from [`LoaderBackend::get_system_loaded_module`]
-    /// and the function must return the address of the requested exported symbol.
-    ///
-    /// This function is only called when using
-    /// `use_loaded_module = Some(`[`UseLoadedModule::GetProcAddr`]`)`.
-    fn get_proc_address(&mut self, module: &ModuleLoaded, proc_name: FuncType) -> Result<u64, Self::E>;
-
     /// Resolves a regular dll name into its real file path.
     ///
     /// For example, a name like `"kernel32.dll"` should be resolved into the actual
@@ -89,6 +76,7 @@ pub trait LoaderBackend {
     fn resolve_sys_path(&mut self, dll_name: &str) -> Result<String, Self::E>;
 
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Self::E>;
+    
     /// Executes code at the given address.
     ///
     /// The implementation must be able to execute a function that takes at least
@@ -98,16 +86,4 @@ pub trait LoaderBackend {
     /// The returned value corresponds to the value returned by the executed
     /// function.
     fn execute(&mut self, addr: u64, arg1: u64) -> Result<i32, Self::E>;
-    /// Note:
-    /// When using [`CustomLoad`](LoadModuleMethod::CustomLoad) in option,
-    /// the library loaded by this function must be visible in the return of [`get_system_loaded_module`](LoaderBackend::get_system_loaded_module)
-    ///
-    /// The returned address is treated as an already loaded module. The loader
-    /// will not try to free or unload it by itself because it does not own the
-    /// module lifetime.
-    ///
-    /// The user is responsible to keep the module alive and to manage its unload
-    /// if needed. Please take this behavior into account when implementing a
-    /// custom loader.
-    fn load_library(&mut self, dll: &str) -> Result<Option<u64>, Self::E>;
 }

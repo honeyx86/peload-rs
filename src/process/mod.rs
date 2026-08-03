@@ -14,8 +14,7 @@ use crate::err::LdrError;
 use crate::Ldr;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
-use crate::option::{LdrOption, UseLoadedModule};
-use crate::ut::FuncType;
+use crate::option::{LdrOption, GetExportMethod};
 
 fn memory_protect_to_page_protection(protect: MemoryProtect) -> PageProtection {
     match protect {
@@ -34,10 +33,38 @@ impl ProcessMapper {
     pub const fn new(process: Process) -> Self {
         Self(process)
     }
-    pub fn map_process(self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: LdrOption<Self>) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
-        let mut option = option;
-        option.use_loaded_module = Some(UseLoadedModule::ParseExport);
+    pub fn map_process(self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: &mut LdrOption<Self>) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
+        if let Some(use_ld) = &mut option.use_loaded_module {
+            use_ld.get_export_method = GetExportMethod::ParseExport;
+        }
         Ldr::new_from_static_bytes(self, bytes, full_path, name, &option)
+    }
+
+    pub fn load_library(&mut self, dll: &str) -> Result<Option<u64>, <Self as LoaderBackend>::E> {
+        let dll_path = self.resolve_sys_path(dll)?;
+        let mem_path = self.0.virtual_alloc(None, dll.len() + 1, AllocationType::MEM_COMMIT | AllocationType::MEM_RESERVE,
+                                            PageProtection::new(PageProtect::PageReadwrite, PageFlags::empty()),
+                                            VirtualFreeFlags::MEM_RELEASE | VirtualFreeFlags::MEM_DECOMMIT)?;
+
+        mem_path.write(&format!("{dll_path}\0").as_bytes())?;
+        let ldr_lib_a = unsafe {
+            let k32 = GetModuleHandleA("Kernel32.dll\0".as_ptr() as _);
+            GetProcAddress(k32, "LoadLibraryA\0".as_ptr() as _).unwrap()
+        };
+        let thread = self.0.create_remote_thread(0, ldr_lib_a as u64, mem_path.base(), ThreadCreationFlags::CREATE_IMMEDIATE)?;
+        thread.wait(0xFFFFFFFF)?;
+        let res = thread.status()? as i32;
+        if res == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid load library"));
+        }
+        let modules = self.0.modules_by_snap()?;
+        let dll_path = Path::new(&dll_path);
+        for modules in modules {
+            if Path::new(modules.path()) == dll_path {
+                return Ok(Some(modules.base()))
+            }
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "failed to load library"))
     }
 }
 
@@ -79,25 +106,6 @@ impl LoaderBackend for ProcessMapper {
         Ok(out)
     }
 
-    /// This implementation is only an example and should not be used in production.
-    /// When using the process mapper, you must enable
-    /// [ParseExport](UseLoadedModule::ParseExport) instead of calling this function.
-    fn get_proc_address(&mut self, module: &ModuleLoaded, proc_name: FuncType) -> Result<u64, Self::E> {
-
-        unsafe {
-            let addr = GetProcAddress(module.base_addr as _, {
-                match proc_name {
-                    FuncType::Name(name) => format!("{name}\0").as_ptr() as _,
-                    FuncType::Ordinal(ord) => ord as _,
-                }
-            });
-            if addr.is_none() {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(addr.map(|a|a as u64).unwrap_or_default())
-        }
-    }
-
     fn resolve_sys_path(&mut self, dll_name: &str) -> Result<String, Self::E> {
         let dll_name = CString::new(dll_name).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid dll name"))?;
         unsafe {
@@ -127,33 +135,5 @@ impl LoaderBackend for ProcessMapper {
         let thread = self.0.create_remote_thread(0, addr, arg1, ThreadCreationFlags::CREATE_IMMEDIATE)?;
         thread.wait(0xFFFFFFFF)?;
         Ok(thread.status()? as i32)
-    }
-
-    fn load_library(&mut self, dll: &str) -> Result<Option<u64>, Self::E> {
-        let dll_path = self.resolve_sys_path(dll)?;
-        let mem_path = self.0.virtual_alloc(None, dll.len() + 1,
-                                          AllocationType::MEM_COMMIT | AllocationType::MEM_RESERVE,
-                                          PageProtection::new(PageProtect::PageReadwrite, PageFlags::empty()),
-                                          VirtualFreeFlags::MEM_RELEASE | VirtualFreeFlags::MEM_DECOMMIT)?;
-
-        mem_path.write(&format!("{dll_path}\0").as_bytes())?;
-        let ldr_lib_a = unsafe {
-            let k32 = GetModuleHandleA("Kernel32.dll\0".as_ptr() as _);
-            GetProcAddress(k32, "LoadLibraryA\0".as_ptr() as _).unwrap()
-        };
-        let thread = self.0.create_remote_thread(0, ldr_lib_a as u64, mem_path.base(), ThreadCreationFlags::CREATE_IMMEDIATE)?;
-        thread.wait(0xFFFFFFFF)?;
-        let res = thread.status()? as i32;
-        if res == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid load library"));
-        }
-        let modules = self.0.modules_by_snap()?;
-        let dll_path = Path::new(&dll_path);
-        for modules in modules {
-            if Path::new(modules.path()) == dll_path {
-                return Ok(Some(modules.base()))
-            }
-        }
-        Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "failed to load library"))
     }
 }

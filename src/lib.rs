@@ -15,7 +15,7 @@ use crate::err::LdrError;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::memory::pe::{ImageRelocationType, SectionCharacteristic};
-use crate::option::{LdrOption, SectionProtectOption, UseLoadedModule};
+use crate::option::{LdrOption, SectionProtectOption, GetExportMethod, UseLoadedModule};
 use crate::ut::{get_export_with_export_table, FuncType, resolve_func, DLL_PROCESS_ATTACH};
 
 pub mod err;
@@ -41,7 +41,7 @@ pub struct LdrModule {
 }
 
 
-type LoadedSysModule = Option<(Vec<ModuleLoaded>, UseLoadedModule)>;
+type LoadedSysModule<'a, T> = Option<(Vec<ModuleLoaded>, &'a UseLoadedModule<'a, T>)>;
 pub type LdrResult<T, L> = Result<T, LdrError<<L as LoaderBackend>::E>>;
 
 impl LdrModule {
@@ -78,7 +78,7 @@ impl LdrModule {
     pub fn entry_point(&self) -> u64 {
         self.base_addr + self.entry_point as u64
     }
-    pub fn get_exported_function_by_name<T: LoaderBackend>(&self, mapper: &mut T, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule, map_opt: &LdrOption<T>) -> Result<Option<u64>, LdrError<T::E>> {
+    pub fn get_exported_function_by_name<T: LoaderBackend>(&self, mapper: &mut T, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule<T>, map_opt: &LdrOption<T>) -> Result<Option<u64>, LdrError<T::E>> {
         let pe = self.pe()?;
         Ok(get_export_with_export_table(mapper, self.base_addr, &pe, func, history_modules, loaded_sys_module, map_opt)?)
     }
@@ -111,7 +111,7 @@ impl LdrModule {
         Ok(())
     }
 
-    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule, map_option: &LdrOption<T>) -> LdrResult<(), T> {
+    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule<T>, map_option: &LdrOption<T>) -> LdrResult<(), T> {
         history_module.push(self.clone());
 
         for import in &import {
@@ -277,7 +277,7 @@ impl LdrModule {
         let img_size = opt_header.windows_fields.size_of_image as usize;
         let initial_protect = map_option.section_protection.get_same_protect().unwrap_or(MemoryProtect::ReadWrite);
         let base_addr = mapper.alloc(img_size, initial_protect).map_err(LdrError::AllocError)?;
-        let loaded_sys_module = if let Some(map) = map_option.use_loaded_module {
+        let loaded_sys_module = if let Some(map) = &map_option.use_loaded_module {
             Some((mapper.get_system_loaded_module().map_err(LdrError::GetLoadedSystemModuleError)?, map))
         } else {
             None
@@ -337,8 +337,8 @@ impl<T: LoaderBackend> Ldr<T> {
         self.ldr.image_base()
     }
 
-    pub fn get_export_by_name(&mut self, name: &str, use_loaded_module: Option<UseLoadedModule>) -> Result<Option<u64>, LdrError<T::E>> {
-        let loaded_sys_module = if let Some(map) = use_loaded_module {
+    pub fn get_export_by_name(&mut self, name: &str, use_loaded_module: Option<UseLoadedModule<T>>) -> Result<Option<u64>, LdrError<T::E>> {
+        let loaded_sys_module = if let Some(map) = &use_loaded_module {
             Some((self.mapper.get_system_loaded_module().map_err(LdrError::GetLoadedSystemModuleError)?, map))
         } else {
             None
@@ -360,27 +360,23 @@ impl<T: LoaderBackend> Drop for Ldr<T> {
 pub mod tests {
     extern crate std;
     use std::println;
-    use winproc_rs::Process;
-    use crate::option::{LdrOption, LoadModuleMethod, UseLoadedModule};
+    use winproc_rs::{Process, ProcessAccess};
+    use crate::option::{LdrOption, GetExportMethod, UseLoadedModule};
     use crate::process::ProcessMapper;
 
 
     #[test]
     fn main_test() {
-        let process = Process::current();
+        let process = Process::find_from_name("Notepad.exe").unwrap();
+        let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
         let mut option = LdrOption::default();
-        option.use_loaded_module = Some(UseLoadedModule::ParseExport);
-        option.load_module = Some(LoadModuleMethod::CustomLoad);
-        option.section_protection = None;
+        option.use_loaded_module = Some(UseLoadedModule::new(false, GetExportMethod::ParseExport));
         let proc_map = ProcessMapper::new(process);
-        let mut ldr = proc_map.map_process(target_dll, None, None, option).unwrap();
+        let mut ldr = proc_map.map_process(target_dll, None, None, &mut option).unwrap();
         println!("dll loaded at {:#x}", ldr.base_address());
-        let res = ldr.execute_dllmain(1, 0xdead).unwrap();
+        let res = ldr.execute_dllmain(1, 0xdead, &option.section_protection).unwrap();
         println!("res = {:#x}", res);
-        let func_addr = ldr.get_export_by_name("DllMain", Some(UseLoadedModule::ParseExport)).unwrap();
-        println!("func addr = {:#x?}", func_addr);
-        println!("entry point = {:#x}", ldr.entry_point());
     }
 }
 
