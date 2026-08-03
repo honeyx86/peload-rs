@@ -1,9 +1,10 @@
 extern crate alloc;
 use core::mem::MaybeUninit;
 use crate::memory::MemoryProtect;
-use crate::memory::module::ModuleLoaded;
 use alloc::string::String;
 use alloc::vec::Vec;
+use hashbrown::HashMap;
+use crate::execute::MfsRegister;
 
 pub trait LoaderBackend {
     /// Custom error type returned by the backend.
@@ -77,5 +78,5 @@ pub trait LoaderBackend {
     ///
     /// The returned value corresponds to the value returned by the executed
     /// function.
-    fn execute(&mut self, addr: u64, arg1: u64) -> Result<i32, Self::E>;
+    fn execute(&mut self, addr: u64, arg: HashMap<MfsRegister, u64>) -> Result<i32, Self::E>;
 }

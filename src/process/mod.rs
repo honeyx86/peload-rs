@@ -6,11 +6,12 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use winproc_rs::memory::{AllocationType, PageFlags, PageProtect, PageProtection, VirtualFreeFlags};
 use winproc_rs::Process;
-use winproc_rs::thread::ThreadCreationFlags;
+use winproc_rs::thread::{ContextFlags64, ThreadCreationFlags};
 use winproc_rs::windows_sys::Win32::Foundation::FreeLibrary;
 use winproc_rs::windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExA, DONT_RESOLVE_DLL_REFERENCES, GetModuleFileNameA, GetModuleHandleA};
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
+use crate::execute::MfsRegister;
 use crate::Ldr;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
@@ -132,8 +133,18 @@ impl LoaderBackend for ProcessMapper {
         std::fs::read(path)
     }
 
-    fn execute(&mut self, addr: u64, arg1: u64) -> Result<i32, Self::E> {
-        let thread = self.0.create_remote_thread(0, addr, arg1, ThreadCreationFlags::CREATE_IMMEDIATE)?;
+    fn execute(&mut self, addr: u64, arg: hashbrown::HashMap<MfsRegister, u64>) -> Result<i32, Self::E> {
+        let thread = self.0.create_remote_thread(0, addr, 0, ThreadCreationFlags::CREATE_SUSPENDED)?;
+        let mut ctx = thread.get_thread_context(ContextFlags64::FULL.bits())?;
+        for (reg, value) in arg {
+            match reg {
+                MfsRegister::Rcx => ctx.Rcx = value,
+                MfsRegister::Rdx => ctx.Rdx = value,
+                MfsRegister::R8  => ctx.R8  = value,
+                MfsRegister::R9  => ctx.R9  = value,
+            }
+        }
+        thread.set_thread_context(&ctx)?;
         thread.wait(0xFFFFFFFF)?;
         Ok(thread.status()? as i32)
     }

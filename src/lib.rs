@@ -1,17 +1,19 @@
 #![feature(str_as_str)]
 #![no_std]
 extern crate alloc;
+pub extern crate hashbrown;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::mem::offset_of;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
 use goblin::pe::relocation::RelocationData;
 use goblin::pe::section_table::SectionTable;
 use goblin::pe::tls::TlsData;
+use hashbrown::HashMap;
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
+use crate::execute::MfsRegister;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::memory::pe::{ImageRelocationType, SectionCharacteristic};
@@ -149,40 +151,12 @@ impl LdrModule {
         Ok(())
     }
 
-    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64, sec_prot: &SectionProtectOption<T>) -> LdrResult<i32, T> {
-        #[repr(C)]
-        pub struct DllMainArg {
-            pub base_addr: u64,
-            pub reason: u64,
-            pub reserved: u64,
-            pub target_addr: u64,
-        }
-        const _: () = assert!(offset_of!(DllMainArg, target_addr) == 0x18);
-        const _: () = assert!(offset_of!(DllMainArg, reserved) == 0x10);
-        const _: () = assert!(offset_of!(DllMainArg, reason) == 0x8);
-        const _: () = assert!(offset_of!(DllMainArg, base_addr) == 0);
-        let arg_alloc = mapper.alloc(size_of::<DllMainArg>(), MemoryProtect::ReadWrite).map_err(|e|LdrError::AllocError(e))?;
-        let arg = DllMainArg { base_addr: self.base_address(), reason: reason as u64, reserved, target_addr };
-        mapper.write_memory_t(arg_alloc, arg).map_err(|e|LdrError::WriteMemoryError(e))?;
-
-        let shellcode = [0x49, 0x89, 0xCF, 0x49, 0x8B, 0x0F, 0x49, 0x8B, 0x57, 0x08, 0x4D, 0x8B, 0x47, 0x10, 0x41, 0xFF, 0x67, 0x18];
-        let code_alloc = {
-            let initial_protect = if sec_prot.not_xw() {
-                MemoryProtect::ReadWrite
-            } else {
-                MemoryProtect::ExecuteReadWrite
-            };
-            let code_alloc = mapper.alloc(shellcode.len(), initial_protect).map_err(|e|LdrError::AllocError(e))?;
-            mapper.write_memory(code_alloc, &shellcode).map_err(|e|LdrError::WriteMemoryError(e))?;
-            if sec_prot.not_xw() {
-                Self::virtual_protect(mapper, code_alloc, shellcode.len(), MemoryProtect::ReadExecute, sec_prot)?;
-            }
-            code_alloc
-        };
-        let res = mapper.execute(code_alloc, arg_alloc).map_err(|e|LdrError::ExecError(e))?;
-
-        mapper.free(arg_alloc, size_of::<DllMainArg>()).map_err(|e|LdrError::VirtualFreeError(e))?;
-        mapper.free(code_alloc, shellcode.len()).map_err(|e|LdrError::VirtualFreeError(e))?;
+    pub fn execute_dll_main<T: LoaderBackend>(&self, mapper: &mut T, target_addr: u64, reason: u32, reserved: u64) -> LdrResult<i32, T> {
+        let mut arg = HashMap::new();
+        arg.insert(MfsRegister::Rcx, self.base_addr);
+        arg.insert(MfsRegister::R8, reason as u64);
+        arg.insert(MfsRegister::R9, reserved);
+        let res = mapper.execute(target_addr, arg).map_err(|e|LdrError::ExecError(e))?;
         Ok(res)
     }
 
@@ -190,7 +164,7 @@ impl LdrModule {
         if let Some(tls_data) = tls_data && ldr_option.execute_tls_callback {
             for callback in tls_data.callbacks {
                 let callback = callback - self.image_base() + self.base_address();
-                self.execute_dll_main(mapper, callback, DLL_PROCESS_ATTACH, 0, &ldr_option.section_protection)?;
+                self.execute_dll_main(mapper, callback, DLL_PROCESS_ATTACH, 0)?;
             }
         }
         Ok(())
@@ -323,9 +297,9 @@ impl<T: LoaderBackend> Ldr<T> {
     pub fn entry_point(&self) -> u64 {
         self.ldr.entry_point()
     }
-    pub fn execute_dllmain(&mut self, reason: u32, reserved: u64, section_protect_option: &SectionProtectOption<T>) -> Result<i32, LdrError<T::E>> {
+    pub fn execute_dllmain(&mut self, reason: u32, reserved: u64) -> Result<i32, LdrError<T::E>> {
         let entry = self.entry_point();
-        self.ldr.execute_dll_main(&mut self.mapper, entry, reason, reserved, section_protect_option)
+        self.ldr.execute_dll_main(&mut self.mapper, entry, reason, reserved)
     }
 
     pub fn base_address(&self) -> u64 {
@@ -375,7 +349,7 @@ pub mod tests {
         option.use_loaded_module = Some(UseLoadedModule::new(false, true, &get_modules, GetExportMethod::ParseExport));
         let mut ldr = proc_map.map_process(target_dll, None, None, &mut option).unwrap();
         println!("dll loaded at {:#x}", ldr.base_address());
-        let res = ldr.execute_dllmain(1, 0xdead, &option.section_protection).unwrap();
+        let res = ldr.execute_dllmain(1, 0xdead).unwrap();
         println!("res = {:#x}", res);
     }
 }
