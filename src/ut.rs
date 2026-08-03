@@ -10,10 +10,23 @@ use crate::option::{LdrOption, LoadModuleMethod, GetExportMethod};
 
 
 
-pub fn path_is_equal(name1: &WindowsPath, name2: &WindowsPath) -> bool {
+pub fn path_is_equal(name1: &WindowsPath, name2: &WindowsPath, case_insensitive: bool) -> bool {
     let p1 = name1.normalize();
     let p2 = name2.normalize();
-    p1.to_string_lossy().eq_ignore_ascii_case(&p2.to_string_lossy())
+
+    if case_insensitive {
+        p1.to_string_lossy().eq_ignore_ascii_case(&p2.to_string_lossy())
+    } else {
+        p1 == p2
+    }
+}
+
+pub fn str_is_equal(name1: &str, name2: &str, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        name1.eq_ignore_ascii_case(name2)
+    } else {
+        name1 == name2
+    }
 }
 
 
@@ -63,7 +76,10 @@ pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: Fun
     let rsvl = mapper.resolve_sys_path(&rdll_name).map_err(|e|LdrError::ResolveSysPathError(e))?;
     let resolved = WindowsPath::new(&rsvl);
     if let Some((loaded_module, map)) = &loaded_sys_module
-        && let Some(module) = loaded_module.iter().find(|m| path_is_equal(resolved, WindowsPath::new(&m.full_name)) || !map.same_path && m.module_name.eq_ignore_ascii_case(rdll_name)) {
+        && let Some(module) = loaded_module
+        .iter()
+        .find(|m| path_is_equal(resolved, WindowsPath::new(&m.full_name), map.case_insensitive) 
+            || !map.only_same_path && str_is_equal(&m.module_name, rdll_name, map.case_insensitive)) {
         match map.get_export_method {
             GetExportMethod::GetProdAddr(get_proc_address) => Ok(Some(get_proc_address(mapper, module, func).map_err(LdrError::GetProcAddressError)?)),
             GetExportMethod::ParseExport => {
@@ -72,7 +88,7 @@ pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: Fun
                 Ok(get_export_with_export_table(mapper, module.base_addr, &pe, func, history_module, loaded_sys_module, map_option)?)
             }
         }
-    } else if let Some(module) = history_module.iter().find(|m| m.full_path.as_ref().map(|n| path_is_equal(resolved, WindowsPath::new(&n))).unwrap_or(false)) {
+    } else if let Some(module) = history_module.iter().find(|m| m.full_path.as_ref().map(|n| path_is_equal(resolved, WindowsPath::new(&n), false)).unwrap_or(false)) {
         let mut temp_hist = history_module.clone();
         let result = module.get_exported_function_by_name(mapper, func, &mut temp_hist, loaded_sys_module, map_option);
         *history_module = temp_hist;

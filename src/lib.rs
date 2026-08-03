@@ -15,7 +15,7 @@ use crate::err::LdrError;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::memory::pe::{ImageRelocationType, SectionCharacteristic};
-use crate::option::{LdrOption, SectionProtectOption, GetExportMethod, UseLoadedModule};
+use crate::option::{LdrOption, SectionProtectOption, UseLoadedModule};
 use crate::ut::{get_export_with_export_table, FuncType, resolve_func, DLL_PROCESS_ATTACH};
 
 pub mod err;
@@ -27,6 +27,7 @@ pub mod allc;
 #[cfg(feature = "process")]
 pub mod process;
 pub mod ut;
+pub mod execute;
 
 #[derive(Clone)]
 pub struct LdrModule {
@@ -186,12 +187,10 @@ impl LdrModule {
     }
 
     pub fn map_tls<T: LoaderBackend>(&self, mapper: &mut T, tls_data: Option<TlsData>, ldr_option: &LdrOption<T>) -> Result<(), LdrError<T::E>> {
-        if let Some(tls_data) = tls_data && let Some(tls_option) = ldr_option.tls_option {
-            if tls_option.execute_callback {
-                for callback in tls_data.callbacks {
-                    let callback = callback - self.image_base() + self.base_address();
-                    self.execute_dll_main(mapper, callback, DLL_PROCESS_ATTACH, 0, &ldr_option.section_protection)?;
-                }
+        if let Some(tls_data) = tls_data && ldr_option.execute_tls_callback {
+            for callback in tls_data.callbacks {
+                let callback = callback - self.image_base() + self.base_address();
+                self.execute_dll_main(mapper, callback, DLL_PROCESS_ATTACH, 0, &ldr_option.section_protection)?;
             }
         }
         Ok(())
@@ -278,7 +277,7 @@ impl LdrModule {
         let initial_protect = map_option.section_protection.get_same_protect().unwrap_or(MemoryProtect::ReadWrite);
         let base_addr = mapper.alloc(img_size, initial_protect).map_err(LdrError::AllocError)?;
         let loaded_sys_module = if let Some(map) = &map_option.use_loaded_module {
-            Some((mapper.get_system_loaded_module().map_err(LdrError::GetLoadedSystemModuleError)?, map))
+            Some(((map.get_system_loaded_module)(mapper).map_err(LdrError::GetLoadedSystemModuleError)?, map))
         } else {
             None
         };
@@ -339,7 +338,7 @@ impl<T: LoaderBackend> Ldr<T> {
 
     pub fn get_export_by_name(&mut self, name: &str, use_loaded_module: Option<UseLoadedModule<T>>) -> Result<Option<u64>, LdrError<T::E>> {
         let loaded_sys_module = if let Some(map) = &use_loaded_module {
-            Some((self.mapper.get_system_loaded_module().map_err(LdrError::GetLoadedSystemModuleError)?, map))
+            Some(((map.get_system_loaded_module)(&mut self.mapper).map_err(LdrError::GetLoadedSystemModuleError)?, map))
         } else {
             None
         };
@@ -371,8 +370,9 @@ pub mod tests {
         let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
         let mut option = LdrOption::default();
-        option.use_loaded_module = Some(UseLoadedModule::new(false, GetExportMethod::ParseExport));
         let proc_map = ProcessMapper::new(process);
+        let get_modules = |proc_map: &mut ProcessMapper| proc_map.get_system_loaded_module();
+        option.use_loaded_module = Some(UseLoadedModule::new(false, true, &get_modules, GetExportMethod::ParseExport));
         let mut ldr = proc_map.map_process(target_dll, None, None, &mut option).unwrap();
         println!("dll loaded at {:#x}", ldr.base_address());
         let res = ldr.execute_dllmain(1, 0xdead, &option.section_protection).unwrap();

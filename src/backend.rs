@@ -54,15 +54,7 @@ pub trait LoaderBackend {
     ///
     /// The region starts at `addr` and has a size of `size` bytes.
     fn free(&mut self, addr: u64, size: usize) -> Result<(), Self::E>;
-    
-    /// Returns the modules currently loaded in the target environment.
-    ///
-    /// The returned list contains DLLs loaded by the system or the target process.
-    /// It does not include modules manually mapped or loaded by the internal loader.
-    ///
-    /// This function is called when `use_loaded_module` is set to any
-    /// [`UseLoadedModule`] value inside `Some(...)`
-    fn get_system_loaded_module(&mut self) -> Result<Vec<ModuleLoaded>, Self::E>;
+
 
     /// Resolves a regular dll name into its real file path.
     ///

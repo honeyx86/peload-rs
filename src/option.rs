@@ -1,22 +1,27 @@
+use alloc::vec::Vec;
 use crate::backend::LoaderBackend;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::ut::FuncType;
 
+pub type PgetSystemLoadedModuleFn<'a, T> = &'a dyn Fn(&mut T) -> Result<Vec<ModuleLoaded>, <T as LoaderBackend>::E>;
+
 
 pub struct UseLoadedModule<'a, T: LoaderBackend> {
-    pub same_path: bool,
+    pub only_same_path: bool,
+    pub case_insensitive: bool,
+    pub get_system_loaded_module: PgetSystemLoadedModuleFn<'a, T>,
     pub get_export_method: GetExportMethod<'a, T>,
 }
 
 
-
 impl<'a, T: LoaderBackend> UseLoadedModule<'a, T> {
-    pub const fn new(same_path: bool, get_export_method: GetExportMethod<'a, T>) -> Self {
-        Self { same_path, get_export_method }
+    pub const fn new(only_same_path: bool, case_insensitive: bool, get_system_loaded_module: PgetSystemLoadedModuleFn<'a, T>, get_export_method: GetExportMethod<'a, T>) -> Self {
+        Self { only_same_path, case_insensitive, get_export_method, get_system_loaded_module }
     }
 }
 
+pub type PgetProcAddrFn<'a, T> = &'a dyn Fn(&mut T, &ModuleLoaded, FuncType) -> Result<u64, <T as LoaderBackend>::E>;
 
 pub enum GetExportMethod<'a, T: LoaderBackend> {
     /// Resolves exported functions using a user-provided callback.
@@ -36,7 +41,7 @@ pub enum GetExportMethod<'a, T: LoaderBackend> {
     /// This variant is useful when the backend already provides a native way
     /// to resolve exports (for example, by calling the platform's
     /// `GetProcAddress` equivalent).
-    GetProdAddr(&'a dyn Fn(&mut T, &ModuleLoaded, FuncType) -> Result<u64, T::E>),
+    GetProdAddr(PgetProcAddrFn<'a, T>),
 
     /// Resolves exported functions by parsing the module's export directory.
     ///
@@ -51,12 +56,7 @@ pub enum GetExportMethod<'a, T: LoaderBackend> {
 }
 
 
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
-pub struct TlsOption {
-    pub store_tls_data: bool,
-    pub execute_callback: bool,
-}
-
+pub type PloadLibrary<'a, T> = &'a dyn Fn(&mut T, &str) -> Result<Option<u64>, <T as LoaderBackend>::E>;
 
 /// Controls how dependent modules are loaded when the loader is allowed to
 /// load missing dependencies.
@@ -103,7 +103,7 @@ pub enum LoadModuleMethod<'a, T: LoaderBackend> {
     ///
     /// The lifetime and unloading of modules loaded by this callback are
     /// entirely the responsibility of the caller.
-    CustomLoad(&'a dyn Fn(&mut T, &str) -> Result<Option<u64>, T::E>),
+    CustomLoad(PloadLibrary<'a, T>),
 }
 
 
@@ -172,8 +172,8 @@ pub struct LdrOption<'a, T: LoaderBackend> {
     pub section_protection: SectionProtectOption<'a, T>,
     pub use_loaded_module: Option<UseLoadedModule<'a, T>>,
     pub load_module: Option<LoadModuleMethod<'a, T>>,
-    pub tls_option: Option<TlsOption>,
-    pub map_unwind: bool,
+    pub execute_tls_callback: bool,
+    pub map_unwind: Option<&'a dyn Fn(&mut T) -> Result<(), T::E>>,
 }
 
 
@@ -183,8 +183,8 @@ impl<'a, T: LoaderBackend> Default for LdrOption<'a, T> {
             section_protection: Default::default(),
             use_loaded_module: None,
             load_module: None,
-            tls_option: None,
-            map_unwind: false,
+            execute_tls_callback: true,
+            map_unwind: None,
         }
     }
 }

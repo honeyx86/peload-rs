@@ -66,6 +66,21 @@ impl ProcessMapper {
         }
         Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "failed to load library"))
     }
+
+
+    pub fn get_system_loaded_module(&mut self) -> Result<Vec<ModuleLoaded>, <ProcessMapper as LoaderBackend>::E> {
+        let all_module = self.0.modules_by_snap()?;
+        let mut out = Vec::with_capacity(all_module.len());
+        for module in all_module {
+            out.push(ModuleLoaded {
+                base_addr: module.base(),
+                size: module.size(),
+                full_name: module.path().to_string(),
+                module_name: module.name().to_string(),
+            })
+        }
+        Ok(out)
+    }
 }
 
 impl LoaderBackend for ProcessMapper {
@@ -90,20 +105,6 @@ impl LoaderBackend for ProcessMapper {
 
     fn free(&mut self, _addr: u64, _size: usize) -> Result<(), Self::E> {
         Ok(())
-    }
-
-    fn get_system_loaded_module(&mut self) -> Result<Vec<ModuleLoaded>, Self::E> {
-        let all_module = self.0.modules_by_snap()?;
-        let mut out = Vec::with_capacity(all_module.len());
-        for module in all_module {
-            out.push(ModuleLoaded {
-                base_addr: module.base(),
-                size: module.size(),
-                full_name: module.path().to_string(),
-                module_name: module.name().to_string(),
-            })
-        }
-        Ok(out)
     }
 
     fn resolve_sys_path(&mut self, dll_name: &str) -> Result<String, Self::E> {
