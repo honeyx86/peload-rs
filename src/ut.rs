@@ -76,9 +76,7 @@ pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: Fun
     let rsvl = mapper.resolve_sys_path(&rdll_name).map_err(|e|LdrError::ResolveSysPathError(e))?;
     let resolved = WindowsPath::new(&rsvl);
     if let Some((loaded_module, map)) = &loaded_sys_module
-        && let Some(module) = loaded_module
-        .iter()
-        .find(|m| path_is_equal(resolved, WindowsPath::new(&m.full_name), map.case_insensitive) 
+        && let Some(module) = loaded_module.iter().find(|m| path_is_equal(resolved, WindowsPath::new(&m.full_name), map.case_insensitive)
             || !map.only_same_path && str_is_equal(&m.module_name, rdll_name, map.case_insensitive)) {
         match map.get_export_method {
             GetExportMethod::GetProdAddr(get_proc_address) => Ok(Some(get_proc_address(mapper, module, func).map_err(LdrError::GetProcAddressError)?)),

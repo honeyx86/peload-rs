@@ -247,7 +247,7 @@ impl LdrModule {
         Ok(())
     }
 
-    pub fn map_unwind_data<T: LoaderBackend>(&self, mapper: &mut T, exception: Option<ExceptionData>, ldr_option: &LdrOption<T>) -> LdrResult<(), T> {
+    fn map_unwind_data<T: LoaderBackend>(&self, mapper: &mut T, exception: Option<ExceptionData>, ldr_option: &LdrOption<T>) -> LdrResult<(), T> {
         if let Some(exception) = exception {
             let mut except_vec = Vec::with_capacity(exception.len());
             for func in &exception {
@@ -295,7 +295,15 @@ pub struct Ldr<T: LoaderBackend> {
 }
 
 impl<T: LoaderBackend> Ldr<T> {
-
+    /// Maps a PE image from its raw bytes.
+    ///
+    /// The image is mapped using `mapper` according to `map_option`. Any
+    /// dependency loaded during the mapping process is recorded internally and
+    /// reused for subsequent operations.
+    ///
+    /// `full_path` and `name` are optional metadata describing the mapped
+    /// image. They are mainly used when resolving imports or when the loader
+    /// needs to identify the module.
     pub fn new_from_static_bytes(mapper: T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption<T>) -> Result<Self, LdrError<T::E>> {
         let mut historic = Vec::new();
         let mut mapper = mapper;
@@ -305,22 +313,45 @@ impl<T: LoaderBackend> Ldr<T> {
         })
     }
 
+    /// Returns the absolute address of the mapped image's entry point.
+    ///
+    /// This is equivalent to:
+    /// `base_address() + AddressOfEntryPoint`.
     pub fn entry_point(&self) -> u64 {
         self.ldr.entry_point()
     }
+
+    /// Executes the mapped image's `DllMain`.
+    ///
+    /// `reason` corresponds to the standard `fdwReason` argument passed to
+    /// `DllMain` (e.g. `DLL_PROCESS_ATTACH`, `DLL_THREAD_ATTACH`, ...).
+    ///
+    /// `reserved` is forwarded as the `lpReserved` argument.
+    ///
+    /// The return value is the value returned by `DllMain`.
     pub fn execute_dllmain(&mut self, reason: u32, reserved: u64) -> Result<i32, LdrError<T::E>> {
         let entry = self.entry_point();
         self.ldr.execute_dll_main(&mut self.mapper, entry, reason, reserved)
     }
-
+    /// Returns the base address at which the image is currently mapped.
     pub fn base_address(&self) -> u64 {
         self.ldr.base_address()
     }
 
+    /// Returns the preferred image base specified in the PE headers.
+    ///
+    /// This value corresponds to the PE's `ImageBase` field and may differ
+    /// from [`Self::base_address`] if the image had to be relocated.
     pub fn pe_image_base(&self) -> u64 {
         self.ldr.image_base()
     }
 
+    /// Resolves an exported function by name.
+    ///
+    /// If `use_loaded_module` is provided, already loaded modules may be used
+    /// to resolve forwarded exports according to the supplied configuration.
+    ///
+    /// Returns `Ok(None)` if the export could not be found.
     pub fn get_export_by_name(&mut self, name: &str, use_loaded_module: Option<UseLoadedModule<T>>) -> Result<Option<u64>, LdrError<T::E>> {
         let loaded_sys_module = if let Some(map) = &use_loaded_module {
             Some(((map.get_system_loaded_module)(&mut self.mapper).map_err(LdrError::GetLoadedSystemModuleError)?, map))
@@ -345,8 +376,7 @@ pub mod tests {
     extern crate std;
     use std::println;
     use winproc_rs::{Process, ProcessAccess};
-    use crate::option::{LdrOption, GetExportMethod, UseLoadedModule};
-    use crate::process::ProcessMapper;
+    use crate::process::{MapProtectMethod, ProcessMapOption, ProcessMapper};
 
 
     #[test]
@@ -354,10 +384,12 @@ pub mod tests {
         let process = Process::find_from_name("Notepad.exe").unwrap();
         let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
-        let mut option = LdrOption::default();
+        let mut option = ProcessMapOption::default();
         let proc_map = ProcessMapper::new(process);
-        let get_modules = |proc_map: &mut ProcessMapper| proc_map.get_system_loaded_module();
-        option.use_loaded_module = Some(UseLoadedModule::new(false, true, &get_modules, GetExportMethod::ParseExport));
+        option.map_unwid = true;
+        option.map_protect = MapProtectMethod::Normally {not_xw: true};
+        option.execute_tls_callback = true;
+        option.use_loaded_module = true;
         let mut ldr = proc_map.map_process(target_dll, None, None, &mut option).unwrap();
         println!("dll loaded at {:#x}", ldr.base_address());
         let res = ldr.execute_dllmain(1, 0xdead).unwrap();

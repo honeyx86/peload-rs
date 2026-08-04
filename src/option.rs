@@ -8,17 +8,59 @@ use crate::ut::FuncType;
 pub type PgetSystemLoadedModuleFn<'a, T> = &'a dyn Fn(&mut T) -> Result<Vec<ModuleLoaded>, <T as LoaderBackend>::E>;
 
 
+/// Configuration used to resolve a module from the list of modules already
+/// loaded in the target process.
+///
+/// This can be used to avoid loading a module multiple times by reusing an
+/// existing one.
 pub struct UseLoadedModule<'a, T: LoaderBackend> {
+    /// If `true`, only the normalized module paths are compared.
+    ///
+    /// This means that two modules are considered identical only if they
+    /// resolve to the same path (e.g. `C:\Windows\System32\kernel32.dll`),
+    /// regardless of the filename alone.
+    ///
+    /// If `false`, the backend is free to compare module names instead.
     pub only_same_path: bool,
+    /// Whether path or name comparisons should be performed in a
+    /// case-insensitive manner.
+    ///
+    /// On Windows this is generally recommended, as the filesystem is usually
+    /// case-insensitive.
     pub case_insensitive: bool,
+    /// Callback used to retrieve the list of modules currently loaded by the
+    /// target process.
+    ///
+    /// `Fn(&mut T) -> Result<Vec<ModuleLoaded>, T::E>`
+    ///
+    /// where:
+    /// - `&mut T` is the loader backend instance.
+    /// - `Vec<ModuleLoaded>` is the list of currently loaded modules.
+    /// - `T::E` is the backend-specific error type.
     pub get_system_loaded_module: PgetSystemLoadedModuleFn<'a, T>,
+    /// Method used to retrieve exports from an already loaded module.
     pub get_export_method: GetExportMethod<'a, T>,
 }
 
-
 impl<'a, T: LoaderBackend> UseLoadedModule<'a, T> {
+
+    /// Creates a new [`UseLoadedModule`] configuration.
+    ///
+    /// * `only_same_path` controls whether modules are matched using their
+    ///   normalized path rather than their filename.
+    /// * `case_insensitive` controls whether comparisons ignore character
+    ///   casing.
+    /// * `get_system_loaded_module` is the callback used to enumerate the
+    ///   modules already loaded by the target process.
+    /// * `get_export_method` specifies how exports should be resolved from a
+    ///   reused module.
     pub const fn new(only_same_path: bool, case_insensitive: bool, get_system_loaded_module: PgetSystemLoadedModuleFn<'a, T>, get_export_method: GetExportMethod<'a, T>) -> Self {
-        Self { only_same_path, case_insensitive, get_export_method, get_system_loaded_module }
+        Self {
+            only_same_path,
+            case_insensitive,
+            get_export_method,
+            get_system_loaded_module,
+        }
     }
 }
 
@@ -109,6 +151,8 @@ pub enum LoadModuleMethod<'a, T: LoaderBackend> {
 
 
 
+pub type PvirtualProtect<'a, T> = &'a dyn Fn(&mut T, u64, usize, MemoryProtect) -> Result<(), <T as LoaderBackend>::E>;
+
 /// Controls how memory protection is applied to mapped PE sections.
 #[derive(Copy, Clone)]
 pub enum SectionProtectOption<'a, T: LoaderBackend> {
@@ -169,11 +213,44 @@ impl<T: LoaderBackend> SectionProtectOption<'_, T> {
 }
 
 
+/// Options controlling how a PE image is mapped into the target process.
 pub struct LdrOption<'a, T: LoaderBackend> {
+    /// Describes how memory protections should be applied to mapped sections.
+    ///
+    /// This controls whether the original PE section protections are restored,
+    /// custom protections are applied, or protections are left unchanged after
+    /// mapping.
     pub section_protection: SectionProtectOption<'a, T>,
+
+    /// Controls whether already loaded modules may be reused instead of being
+    /// loaded again.
+    ///
+    /// When set to `Some`, this option also specifies how loaded modules are
+    /// searched and matched (e.g. by path, case sensitivity, etc.) and how
+    /// their exports should be resolved.
+    ///
+    /// When set to `None`, the loader always loads the requested module.
     pub use_loaded_module: Option<UseLoadedModule<'a, T>>,
+
+    /// Specifies the method used to load a module when it cannot be reused
+    /// from the list of already loaded modules.
+    ///
+    /// When set to `None`, no fallback loading method is available.
     pub load_module: Option<LoadModuleMethod<'a, T>>,
+
+    /// Whether TLS callbacks should be executed after the image has been
+    /// mapped.
+    ///
+    /// This should generally be enabled to preserve the behavior of the
+    /// original loader.
     pub execute_tls_callback: bool,
+
+    /// Callback invoked to register the image's unwind information.
+    ///
+    /// This is primarily required on x64 so that exceptions can correctly
+    /// unwind through code belonging to the mapped image.
+    ///
+    /// `Fn(&mut T, Vec<RuntimeFunction>) -> Result<(), T::E>`
     pub map_unwind: Option<&'a dyn Fn(&mut T, Vec<RuntimeFunction>) -> Result<(), T::E>>,
 }
 
