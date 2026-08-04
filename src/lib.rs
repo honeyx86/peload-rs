@@ -5,6 +5,7 @@ pub extern crate hashbrown;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use goblin::pe::exception::ExceptionData;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
 use goblin::pe::relocation::RelocationData;
@@ -25,7 +26,6 @@ pub mod backend;
 pub mod memory;
 pub mod option;
 pub mod ldrdef;
-pub mod allc;
 #[cfg(feature = "process")]
 pub mod process;
 pub mod ut;
@@ -114,10 +114,14 @@ impl LdrModule {
         Ok(())
     }
 
-    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, loaded_sys_module: LoadedSysModule<T>, map_option: &LdrOption<T>) -> LdrResult<(), T> {
+    fn map_iat<T: LoaderBackend>(&self, mapper: &mut T, import: Vec<Import>, history_module: &mut Vec<LdrModule>, map_option: &LdrOption<T>) -> LdrResult<(), T> {
         history_module.push(self.clone());
-
         for import in &import {
+            let loaded_sys_module = if let Some(map) = &map_option.use_loaded_module {
+                Some(((map.get_system_loaded_module)(mapper).map_err(LdrError::GetLoadedSystemModuleError)?, map))
+            } else {
+                None
+            };
             let addr_import = self.base_address() + import.offset as u64;
             let func_type = if import.name.is_empty() {
                 FuncType::Ordinal(import.ordinal)
@@ -243,6 +247,18 @@ impl LdrModule {
         Ok(())
     }
 
+    pub fn map_unwind_data<T: LoaderBackend>(&self, mapper: &mut T, exception: Option<ExceptionData>, ldr_option: &LdrOption<T>) -> LdrResult<(), T> {
+        if let Some(exception) = exception {
+            let mut except_vec = Vec::with_capacity(exception.len());
+            for func in &exception {
+                except_vec.push(func?);
+            }
+            if let Some(unwid_mapper) = ldr_option.map_unwind {
+                unwid_mapper(mapper, except_vec).map_err(LdrError::MapUnwindError)?;
+            }
+        }
+        Ok(())
+    }
 
     pub fn map_new_module<T: LoaderBackend>(mapper: &mut T, history_module: &mut Vec<LdrModule>, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption<T>) -> LdrResult<LdrModule, T> {
         let pe = PE::parse(&bytes)?;
@@ -250,12 +266,6 @@ impl LdrModule {
         let img_size = opt_header.windows_fields.size_of_image as usize;
         let initial_protect = map_option.section_protection.get_same_protect().unwrap_or(MemoryProtect::ReadWrite);
         let base_addr = mapper.alloc(img_size, initial_protect).map_err(LdrError::AllocError)?;
-        let loaded_sys_module = if let Some(map) = &map_option.use_loaded_module {
-            Some(((map.get_system_loaded_module)(mapper).map_err(LdrError::GetLoadedSystemModuleError)?, map))
-        } else {
-            None
-        };
-
         let sections = pe.sections;
         let ldr = LdrModule {
             name,
@@ -269,8 +279,9 @@ impl LdrModule {
         };
         ldr.map_section(mapper, &sections)?;
         ldr.map_relocation(mapper, pe.relocation_data)?;
-        ldr.map_iat(mapper, pe.imports, history_module, loaded_sys_module, &map_option)?;
+        ldr.map_iat(mapper, pe.imports, history_module, &map_option)?;
         ldr.map_tls(mapper, pe.tls_data, &map_option)?;
+        ldr.map_unwind_data(mapper, pe.exception_data, &map_option)?;
         ldr.map_section_protect(mapper, &sections, &map_option.section_protection)?;
         Ok(ldr)
     }
@@ -334,7 +345,7 @@ pub mod tests {
     extern crate std;
     use std::println;
     use winproc_rs::{Process, ProcessAccess};
-    use crate::option::{LdrOption, GetExportMethod, UseLoadedModule, SectionProtectOption};
+    use crate::option::{LdrOption, GetExportMethod, UseLoadedModule};
     use crate::process::ProcessMapper;
 
 

@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+pub use goblin::pe::exception::RuntimeFunction;
 use crate::backend::LoaderBackend;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
@@ -173,7 +174,7 @@ pub struct LdrOption<'a, T: LoaderBackend> {
     pub use_loaded_module: Option<UseLoadedModule<'a, T>>,
     pub load_module: Option<LoadModuleMethod<'a, T>>,
     pub execute_tls_callback: bool,
-    pub map_unwind: Option<&'a dyn Fn(&mut T) -> Result<(), T::E>>,
+    pub map_unwind: Option<&'a dyn Fn(&mut T, Vec<RuntimeFunction>) -> Result<(), T::E>>,
 }
 
 
