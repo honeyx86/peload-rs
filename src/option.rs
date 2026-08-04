@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 pub use goblin::pe::exception::RuntimeFunction;
 use crate::backend::LoaderBackend;
-use crate::{Ldr, LdrModule};
+use crate::LdrModule;
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::ut::FuncType;
@@ -214,45 +214,56 @@ impl<T: LoaderBackend> SectionProtectOption<'_, T> {
 }
 
 
-/// Options controlling how a PE image is mapped into the target process.
+/// Options controlling how a PE image is mapped.
 pub struct LdrOption<'a, T: LoaderBackend> {
-    /// Describes how memory protections should be applied to mapped sections.
+    /// Controls how memory protections are applied after the image has been
+    /// mapped.
     ///
-    /// This controls whether the original PE section protections are restored,
-    /// custom protections are applied, or protections are left unchanged after
-    /// mapping.
+    /// This determines whether the original PE section protections are
+    /// restored or whether a custom protection is applied to the mapped image.
     pub section_protection: SectionProtectOption<'a, T>,
 
-    /// Controls whether already loaded modules may be reused instead of being
-    /// loaded again.
+    /// Controls whether modules already loaded in the target environment may
+    /// be reused to satisfy imports.
     ///
-    /// When set to `Some`, this option also specifies how loaded modules are
-    /// searched and matched (e.g. by path, case sensitivity, etc.) and how
-    /// their exports should be resolved.
+    /// When set to `Some`, this option also defines how loaded modules are
+    /// matched (for example by path or name) and how their exports are
+    /// resolved.
     ///
-    /// When set to `None`, the loader always loads the requested module.
+    /// When set to `None`, every imported module is treated as not loaded.
     pub use_loaded_module: Option<UseLoadedModule<'a, T>>,
 
-    /// Specifies the method used to load a module when it cannot be reused
-    /// from the list of already loaded modules.
+    /// Specifies how a dependency should be loaded when it cannot be resolved
+    /// from the modules already present in the target environment.
     ///
-    /// When set to `None`, no fallback loading method is available.
+    /// When set to `None`, missing dependencies are not loaded and the mapping
+    /// fails if an import cannot be resolved.
     pub load_module: Option<LoadModuleMethod<'a, T>>,
 
     /// Whether TLS callbacks should be executed after the image has been
     /// mapped.
-    ///
-    /// This should generally be enabled to preserve the behavior of the
-    /// original loader.
     pub execute_tls_callback: bool,
 
-    /// Callback invoked to register the image's unwind information.
+    /// Callback used to register the image's unwind information.
     ///
-    /// This is primarily required on x64 so that exceptions can correctly
-    /// unwind through code belonging to the mapped image.
+    /// This is mainly required on x64 so that exceptions can correctly unwind
+    /// through functions belonging to the mapped image.
     ///
-    /// `Fn(&mut T, &LdrModule, Vec<RuntimeFunction>) -> Result<(), T::E>`
+    /// Signature:
+    ///
+    /// ```ignore
+    /// fn(
+    ///     &mut T,
+    ///     &LdrModule,
+    ///     Vec<RuntimeFunction>,
+    /// ) -> Result<(), T::E>
+    /// ```
     pub map_unwind: Option<&'a dyn Fn(&mut T, &LdrModule, Vec<RuntimeFunction>) -> Result<(), T::E>>,
+    /// Whether the PE headers should be mapped.
+    ///
+    /// When enabled, the PE headers are not written to the target memory. Only the
+    /// image sections are mapped.
+    pub erase_pe_header: bool,
 }
 
 
@@ -264,8 +275,7 @@ impl<'a, T: LoaderBackend> Default for LdrOption<'a, T> {
             load_module: None,
             execute_tls_callback: true,
             map_unwind: None,
+            erase_pe_header: false,
         }
     }
 }
-
-

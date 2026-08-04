@@ -5,6 +5,7 @@ pub extern crate hashbrown;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::offset_of;
 use goblin::pe::exception::ExceptionData;
 use goblin::pe::import::Import;
 use goblin::pe::PE;
@@ -12,6 +13,8 @@ use goblin::pe::relocation::RelocationData;
 use goblin::pe::section_table::SectionTable;
 use goblin::pe::tls::TlsData;
 use hashbrown::HashMap;
+use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+use winproc_rs::windows_sys::Win32::System::Diagnostics::Debug::{IMAGE_NT_HEADERS32, IMAGE_NT_HEADERS64};
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
 use crate::execute::MfsRegister;
@@ -25,7 +28,6 @@ pub mod err;
 pub mod backend;
 pub mod memory;
 pub mod option;
-pub mod ldrdef;
 #[cfg(feature = "process")]
 pub mod process;
 pub mod ut;
@@ -277,6 +279,21 @@ impl LdrModule {
             img_base: pe.image_base,
             entry_point: pe.entry,
         };
+        if !map_option.erase_pe_header {
+            mapper.write_memory(base_addr, &bytes[..opt_header.windows_fields.size_of_headers as usize]).map_err(LdrError::WriteMemoryError)?;
+            let offset = if pe.is_64 {
+                offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.ImageBase)
+            } else {
+                offset_of!(IMAGE_NT_HEADERS32, OptionalHeader.ImageBase)
+            };
+            let dos_head_raw = mapper.read_memory_t::<IMAGE_DOS_HEADER>(base_addr).map_err(LdrError::ReadMemoryError)?;
+            let pimage_base = (base_addr + dos_head_raw.e_lfanew as u64) + offset as u64;
+            if pe.is_64 {
+                mapper.write_memory_t(pimage_base, base_addr).map_err(LdrError::WriteMemoryError)?;
+            } else {
+                mapper.write_memory_t(pimage_base, base_addr as u32).map_err(LdrError::WriteMemoryError)?;
+            }
+        }
         ldr.map_section(mapper, &sections)?;
         ldr.map_relocation(mapper, pe.relocation_data)?;
         ldr.map_iat(mapper, pe.imports, history_module, &map_option)?;
@@ -297,13 +314,14 @@ pub struct Ldr<T: LoaderBackend> {
 impl<T: LoaderBackend> Ldr<T> {
     /// Maps a PE image from its raw bytes.
     ///
-    /// The image is mapped using `mapper` according to `map_option`. Any
-    /// dependency loaded during the mapping process is recorded internally and
-    /// reused for subsequent operations.
+    /// The image is mapped using `mapper` according to the options specified in
+    /// `map_option`.
     ///
-    /// `full_path` and `name` are optional metadata describing the mapped
-    /// image. They are mainly used when resolving imports or when the loader
-    /// needs to identify the module.
+    /// Any dependency loaded while mapping the image is tracked internally and may
+    /// be reused later, for example when resolving forwarded exports.
+    ///
+    /// `full_path` and `name` describe the mapped image. They are used when
+    /// resolving imports and whenever the loader needs to identify the module.
     pub fn new_from_static_bytes(mapper: T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption<T>) -> Result<Self, LdrError<T::E>> {
         let mut historic = Vec::new();
         let mut mapper = mapper;
@@ -375,14 +393,13 @@ impl<T: LoaderBackend> Drop for Ldr<T> {
 pub mod tests {
     extern crate std;
     use std::println;
-    use winproc_rs::{Process, ProcessAccess};
-    use crate::process::{MapProtectMethod, ProcessMapOption, ProcessMapper};
+    use winproc_rs::{Process};
+    use crate::process::{LoadModuleBy, MapProtectMethod, ProcessMapOption, ProcessMapper};
 
 
     #[test]
     fn main_test() {
-        let process = Process::find_from_name("Notepad.exe").unwrap();
-        let process = Process::open(ProcessAccess::ALL_ACCESS, false, process[0].th32ProcessID).unwrap();
+        let process = Process::current();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
         let mut option = ProcessMapOption::default();
         let proc_map = ProcessMapper::new(process);
@@ -390,6 +407,7 @@ pub mod tests {
         option.map_protect = MapProtectMethod::Normally {not_xw: true};
         option.execute_tls_callback = true;
         option.use_loaded_module = true;
+        option.load_module = Some(LoadModuleBy::LoadLibraryA);
         let mut ldr = proc_map.map_process(target_dll, None, None, &mut option).unwrap();
         println!("dll loaded at {:#x}", ldr.base_address());
         let res = ldr.execute_dllmain(1, 0xdead).unwrap();

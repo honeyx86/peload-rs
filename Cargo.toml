@@ -2,6 +2,8 @@
 name = "peload-rs"
 version = "0.1.0"
 edition = "2024"
+repository = "https://github.com/0xryka/peload-rs"
+readme = "README.md"
 
 
 [features]
@@ -17,3 +19,4 @@ num_enum = { version = "0.7.6", default-features = false, features = ["complex-e
 winproc-rs = {path = "../winproc-rs"}
 typed-path = {version = "0.12.3", default-features = false}
 hashbrown = { version = "0.17.1", default-features = false, features = ["alloc", "default-hasher"] }
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation", "Win32_System_SystemServices"] }

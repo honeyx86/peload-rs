@@ -69,14 +69,16 @@ pub trait LoaderBackend {
     fn resolve_sys_path(&mut self, dll_name: &str) -> Result<String, Self::E>;
 
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Self::E>;
-    
+
     /// Executes code at the given address.
     ///
-    /// The implementation must be able to execute a function that takes at least
-    /// one argument (`arg1`) and return the value contained in the `rax` register
-    /// after execution.
+    /// The function is called using the backend's execution mechanism.
     ///
-    /// The returned value corresponds to the value returned by the executed
-    /// function.
+    /// The values provided in `arg` are assigned to the corresponding registers
+    /// before execution (for example `RCX`, `RDX`, `R8` and `R9` on x64 when using
+    /// the Microsoft calling convention).
+    ///
+    /// The returned value corresponds to the exit code or return value produced by
+    /// the executed function, depending on the backend implementation.
     fn execute(&mut self, addr: u64, arg: HashMap<MfsRegister, u64>) -> Result<i32, Self::E>;
 }

@@ -62,11 +62,20 @@ impl Default for MapProtectMethod {
     }
 }
 
+/// Controls how imported modules required by the mapped image are resolved.
 pub enum LoadModuleBy {
+    /// Loads missing modules using `LoadLibraryA`.
+    ///
+    /// This behaves like the Windows loader and lets the operating system
+    /// resolve and initialize the module.
     LoadLibraryA,
+
+    /// Loads missing modules using the library's custom PE loader.
+    ///
+    /// Dependencies are mapped manually instead of relying on the Windows
+    /// loader.
     CustomLoad,
 }
-
 
 
 /// Options used by [`ProcessMapper::map_process`].
@@ -75,18 +84,39 @@ pub struct ProcessMapOption {
     /// Whether already loaded modules may be reused instead of loading them
     /// again.
     ///
-    /// This is forwarded to [`UseLoadedModule`].
+    /// When enabled, the mapper first searches the target process for a module
+    /// matching the requested dependency before attempting to load it.
     pub use_loaded_module: bool,
+
     /// Whether the image's unwind information should be registered.
     ///
     /// This is mainly useful on x64 so that exceptions can correctly unwind
     /// through the mapped image.
     pub map_unwid: bool,
+
     /// Controls how memory protections are applied to mapped sections.
     pub map_protect: MapProtectMethod,
+
     /// Whether TLS callbacks should be executed after the image has been
     /// mapped.
     pub execute_tls_callback: bool,
+
+    /// Controls how imported modules are loaded when they cannot be found
+    /// among the modules already present in the target process.
+    ///
+    /// Before attempting to load a dependency, the mapper first checks whether
+    /// it is already available in the target process (for example through
+    /// `GetModuleHandle` or an equivalent lookup).
+    ///
+    /// If this field is:
+    ///
+    /// - `Some(LoadModuleBy::LoadLibraryA)`, missing modules are loaded through
+    ///   `LoadLibraryA`.
+    /// - `Some(LoadModuleBy::CustomLoad)`, missing modules are mapped using the
+    ///   library's manual PE loader.
+    /// - `None`, missing modules are never loaded. Only modules that are
+    ///   already present in the target process can be used, causing the mapping
+    ///   to fail if an import cannot be resolved.
     pub load_module: Option<LoadModuleBy>,
 }
 
@@ -95,7 +125,24 @@ impl ProcessMapper {
         Self(process, false)
     }
 
-    pub fn execute_s(&self, addr: u64, arg: HashMap<MfsRegister, u64>) -> Result<i32, <Self as LoaderBackend>::E> {
+    /// Executes a function in the target process using the Microsoft x64 calling
+    /// convention.
+    ///
+    /// The function is called in a newly created remote thread with its first four
+    /// integer or pointer arguments passed through the appropriate registers:
+    ///
+    /// - [`MfsRegister::Rcx`] → `RCX`
+    /// - [`MfsRegister::Rdx`] → `RDX`
+    /// - [`MfsRegister::R8`]  → `R8`
+    /// - [`MfsRegister::R9`]  → `R9`
+    ///
+    /// Registers not present in `arg` are initialized to `0`.
+    ///
+    /// This helper is intended for calling exported functions or manually mapped
+    /// code that follows the Microsoft x64 calling convention.
+    ///
+    /// Returns the remote thread exit code.
+    pub fn execute_with_register(&self, addr: u64, arg: HashMap<MfsRegister, u64>) -> Result<i32, <Self as LoaderBackend>::E> {
         #[repr(C)]
         #[derive(Default)]
         pub struct ArgStub {
@@ -145,7 +192,22 @@ impl ProcessMapper {
     }
 
 
-
+    /// Registers the runtime function table of a manually mapped image.
+    ///
+    /// On x64 Windows, manually mapped images are not known by the system
+    /// unwinder. This method registers the image's runtime function table so that
+    /// exceptions can correctly unwind through code belonging to the mapped image.
+    ///
+    /// The runtime function entries are copied into the target process before being
+    /// registered.
+    ///
+    /// This function is typically called automatically when
+    /// [`ProcessMapOption::map_unwind`] is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the runtime function table could not be registered or
+    /// if any underlying Win32 operation fails.
     pub fn map_virtual_unwid(&mut self, ldr: &LdrModule, args: Vec<RuntimeFunction>) -> Result<(), <Self as LoaderBackend>::E> {
         let rtl_add_function = unsafe {
             GetProcAddress(GetModuleHandleA("Kernel32.dll\0".as_ptr().cast()), "RtlAddFunctionTable\0".as_ptr().cast()).unwrap()
@@ -168,14 +230,30 @@ impl ProcessMapper {
         arg_map.insert(MfsRegister::Rcx, arg_mem.base());
         arg_map.insert(MfsRegister::Rdx, runt_size.len() as u64);
         arg_map.insert(MfsRegister::R8, ldr.base_address());
-        let res = self.execute_s(rtl_add_function as u64, arg_map)?;
+        let res = self.execute_with_register(rtl_add_function as u64, arg_map)?;
         if res == 0 {
             return Err(std::io::Error::new(ErrorKind::Other, "failed to add unwid function"))
         }
         Ok(())
     }
 
-
+    /// Maps a PE image into the target process.
+    ///
+    /// This is a convenience wrapper around [`Ldr`] that configures the loader
+    /// according to the provided [`ProcessMapOption`] before mapping the image.
+    ///
+    /// The image is loaded from `bytes` and mapped into the target process.
+    /// `full_path` and `name` are used as the module path and module name exposed
+    /// by the mapped image when applicable.
+    ///
+    /// The behavior of the mapping process (section protections, dependency
+    /// loading, TLS callbacks, unwind registration, etc.) is controlled by
+    /// `option`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LdrError`] if the image could not be mapped, if a required import
+    /// could not be resolved, or if any underlying Win32 operation fails.
     pub fn map_process(mut self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: &ProcessMapOption) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
         let mut ldr_option = LdrOption::default();
         let get_modules = |proc_map: &mut ProcessMapper| proc_map.get_system_loaded_module();
@@ -203,13 +281,22 @@ impl ProcessMapper {
         Ldr::new_from_static_bytes(self, bytes, full_path, name, &ldr_option)
     }
 
-
+    /// Changes the protection of a region in the target process.
+    ///
+    /// `protect` is translated to the corresponding Windows page protection before
+    /// calling `VirtualProtectEx`.
     pub fn virtual_protect(&mut self, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), <Self as LoaderBackend>::E> {
         self.0.virtual_protect_ex(addr, size, memory_protect_to_page_protection(protect))?;
         Ok(())
     }
 
-
+    /// Loads a dll into the target process using [`LoadLibraryA`](https://learn.microsoft.com/fr-fr/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibrarya) with [`CreateRemoteThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createremotethread).
+    ///
+    /// The DLL is loaded in a newly created remote thread. On success, the base
+    /// address of the loaded module is returned.
+    ///
+    /// If the module cannot be found after [`LoadLibraryA`](https://learn.microsoft.com/fr-fr/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibrarya) completes, an error is
+    /// returned.
     pub fn remote_load_library(&mut self, dll: &str) -> Result<Option<u64>, <Self as LoaderBackend>::E> {
         let dll_path = self.resolve_sys_path(dll)?;
         let mem_path = self.0.virtual_alloc(None, dll.len() + 1, AllocationType::MEM_COMMIT | AllocationType::MEM_RESERVE,
@@ -237,7 +324,13 @@ impl ProcessMapper {
         Err(std::io::Error::new(ErrorKind::InvalidInput, "failed to load library"))
     }
 
-
+    /// Returns the modules currently loaded in the target process.
+    ///
+    /// Each [`ModuleLoaded`] contains the module name, full path, base address and
+    /// image size.
+    ///
+    /// This information is typically used to resolve imports against modules that
+    /// are already loaded in the target process.
     pub fn get_system_loaded_module(&mut self) -> Result<Vec<ModuleLoaded>, <ProcessMapper as LoaderBackend>::E> {
         let all_module = self.0.modules_by_snap()?;
         let mut out = Vec::with_capacity(all_module.len());
@@ -303,6 +396,6 @@ impl LoaderBackend for ProcessMapper {
     }
 
     fn execute(&mut self, addr: u64, arg: HashMap<MfsRegister, u64>) -> Result<i32, Self::E> {
-        self.execute_s(addr, arg)
+        self.execute_with_register(addr, arg)
     }
 }
