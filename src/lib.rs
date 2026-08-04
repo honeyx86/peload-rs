@@ -254,7 +254,7 @@ impl LdrModule {
                 except_vec.push(func?);
             }
             if let Some(unwid_mapper) = ldr_option.map_unwind {
-                unwid_mapper(mapper, except_vec).map_err(LdrError::MapUnwindError)?;
+                unwid_mapper(mapper, self, except_vec).map_err(LdrError::MapUnwindError)?;
             }
         }
         Ok(())

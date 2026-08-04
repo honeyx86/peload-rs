@@ -17,10 +17,10 @@ use winproc_rs::windows_sys::Win32::System::LibraryLoader::{GetProcAddress, Load
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
 use crate::execute::MfsRegister;
-use crate::Ldr;
+use crate::{Ldr, LdrModule};
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
-use crate::option::{LdrOption, GetExportMethod, UseLoadedModule, SectionProtectOption};
+use crate::option::{LdrOption, GetExportMethod, UseLoadedModule, SectionProtectOption, LoadModuleMethod};
 
 fn memory_protect_to_page_protection(protect: MemoryProtect) -> PageProtection {
     match protect {
@@ -62,6 +62,13 @@ impl Default for MapProtectMethod {
     }
 }
 
+pub enum LoadModuleBy {
+    LoadLibraryA,
+    CustomLoad,
+}
+
+
+
 /// Options used by [`ProcessMapper::map_process`].
 #[derive(Default)]
 pub struct ProcessMapOption {
@@ -80,13 +87,13 @@ pub struct ProcessMapOption {
     /// Whether TLS callbacks should be executed after the image has been
     /// mapped.
     pub execute_tls_callback: bool,
+    pub load_module: Option<LoadModuleBy>,
 }
 
 impl ProcessMapper {
     pub const fn new(process: Process) -> Self {
         Self(process, false)
     }
-
 
     pub fn execute_s(&self, addr: u64, arg: HashMap<MfsRegister, u64>) -> Result<i32, <Self as LoaderBackend>::E> {
         #[repr(C)]
@@ -138,11 +145,11 @@ impl ProcessMapper {
     }
 
 
-    pub fn map_virtual_unwid(&mut self, args: Vec<RuntimeFunction>) -> Result<(), <Self as LoaderBackend>::E> {
+
+    pub fn map_virtual_unwid(&mut self, ldr: &LdrModule, args: Vec<RuntimeFunction>) -> Result<(), <Self as LoaderBackend>::E> {
         let rtl_add_function = unsafe {
             GetProcAddress(GetModuleHandleA("Kernel32.dll\0".as_ptr().cast()), "RtlAddFunctionTable\0".as_ptr().cast()).unwrap()
         };
-
         let runt_size = args.iter().map(|e|IMAGE_RUNTIME_FUNCTION_ENTRY {
             BeginAddress: e.begin_address,
             EndAddress: e.end_address,
@@ -159,6 +166,8 @@ impl ProcessMapper {
         arg_mem.write(slice_arr)?;
         let mut arg_map = HashMap::new();
         arg_map.insert(MfsRegister::Rcx, arg_mem.base());
+        arg_map.insert(MfsRegister::Rdx, runt_size.len() as u64);
+        arg_map.insert(MfsRegister::R8, ldr.base_address());
         let res = self.execute_s(rtl_add_function as u64, arg_map)?;
         if res == 0 {
             return Err(std::io::Error::new(ErrorKind::Other, "failed to add unwid function"))
@@ -166,11 +175,13 @@ impl ProcessMapper {
         Ok(())
     }
 
+
     pub fn map_process(mut self, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, option: &ProcessMapOption) -> Result<Ldr<ProcessMapper>, LdrError<std::io::Error>> {
         let mut ldr_option = LdrOption::default();
         let get_modules = |proc_map: &mut ProcessMapper| proc_map.get_system_loaded_module();
         let virtual_protect = |proc_map: &mut Self, addr, size, mem_protect | proc_map.virtual_protect(addr, size, mem_protect);
-        let unwind = |proc_map: &mut Self, runts: Vec<RuntimeFunction> | proc_map.map_virtual_unwid(runts);
+        let unwind = |proc_map: &mut Self, ldr: &LdrModule, runts: Vec<RuntimeFunction> | proc_map.map_virtual_unwid(ldr, runts);
+        let load_library = |proc_map: &mut Self, dll: &str | proc_map.remote_load_library(dll);
         if option.use_loaded_module {
             ldr_option.use_loaded_module = Some(UseLoadedModule::new(false, true, &get_modules, GetExportMethod::ParseExport))
         }
@@ -185,14 +196,21 @@ impl ProcessMapper {
         if option.map_unwid {
             ldr_option.map_unwind = Some(&unwind);
         }
+        ldr_option.load_module = option.load_module.as_ref().map(|e|match e {
+            LoadModuleBy::CustomLoad => LoadModuleMethod::Manually,
+            LoadModuleBy::LoadLibraryA => LoadModuleMethod::CustomLoad(&load_library)
+        });
         Ldr::new_from_static_bytes(self, bytes, full_path, name, &ldr_option)
     }
+
 
     pub fn virtual_protect(&mut self, addr: u64, size: usize, protect: MemoryProtect) -> Result<(), <Self as LoaderBackend>::E> {
         self.0.virtual_protect_ex(addr, size, memory_protect_to_page_protection(protect))?;
         Ok(())
     }
-    pub fn load_library(&mut self, dll: &str) -> Result<Option<u64>, <Self as LoaderBackend>::E> {
+
+
+    pub fn remote_load_library(&mut self, dll: &str) -> Result<Option<u64>, <Self as LoaderBackend>::E> {
         let dll_path = self.resolve_sys_path(dll)?;
         let mem_path = self.0.virtual_alloc(None, dll.len() + 1, AllocationType::MEM_COMMIT | AllocationType::MEM_RESERVE,
                                             PageProtection::new(PageProtect::PageReadwrite, PageFlags::empty()),

@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 pub use goblin::pe::exception::RuntimeFunction;
 use crate::backend::LoaderBackend;
+use crate::{Ldr, LdrModule};
 use crate::memory::MemoryProtect;
 use crate::memory::module::ModuleLoaded;
 use crate::ut::FuncType;
@@ -250,8 +251,8 @@ pub struct LdrOption<'a, T: LoaderBackend> {
     /// This is primarily required on x64 so that exceptions can correctly
     /// unwind through code belonging to the mapped image.
     ///
-    /// `Fn(&mut T, Vec<RuntimeFunction>) -> Result<(), T::E>`
-    pub map_unwind: Option<&'a dyn Fn(&mut T, Vec<RuntimeFunction>) -> Result<(), T::E>>,
+    /// `Fn(&mut T, &LdrModule, Vec<RuntimeFunction>) -> Result<(), T::E>`
+    pub map_unwind: Option<&'a dyn Fn(&mut T, &LdrModule, Vec<RuntimeFunction>) -> Result<(), T::E>>,
 }
 
 
