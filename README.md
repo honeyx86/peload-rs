@@ -1,64 +1,84 @@
 # peload-rs
 
-> 🦀 A small, backend-agnostic PE loader written in Rust.
+**A lightweight, backend-agnostic PE loader written in Rust.**
 
-`peload-rs` is a library for manually mapping PE images (DLL or EXE) from memory.
+`peload-rs` is a Rust library for manually mapping Portable Executable (PE) images, including DLLs and EXEs, directly from memory.
 
-The crate does not depend on a specific operating system or runtime. Instead, you provide a backend implementing the `LoaderBackend` trait, which is responsible for operations such as reading and writing memory, allocating memory, reading files, executing code, changing page protections, and resolving system libraries.
+Designed with portability and flexibility in mind, the crate separates PE loading logic from the underlying execution environment. All platform-specific operations are delegated to a user-provided `LoaderBackend` implementation.
 
-Because of this design, the loader is fully compatible with `no_std` and can be integrated into many different environments.
+This architecture keeps the core loader independent of operating systems and runtime environments, making it suitable for `no_std` environments and custom execution backends.
 
-## ✨ Features
+## Features
 
-* 🦀 Written in Rust
-* 🚫 Fully `no_std` compatible
-* 📦 Manual PE mapping from raw bytes
-* 🔌 Backend abstraction through `LoaderBackend`
-* 📚 Import resolution
-* 🔁 Forwarded export resolution
-* 🧩 Configurable section protections
-* 🧵 Optional TLS callback execution
-* ⚙️ Optional x64 unwind registration
-* 📄 Optional PE header omission
-* 🔍 Export lookup by name
+- **`no_std` compatible** — designed for environments without the Rust standard library.
+- **Backend agnostic** — platform-specific operations are abstracted through `LoaderBackend`.
+- **Manual PE mapping** — load DLL and EXE images from raw bytes.
+- **Import resolution** — resolve imported functions and dependencies.
+- **Forwarded exports** — support forwarded export resolution.
+- **Section protections** — configurable memory protections for PE sections.
+- **TLS callbacks** — optional execution of TLS callbacks.
+- **x64 unwind support** — optional runtime function table registration.
+- **Header omission** — optionally remove PE headers after mapping.
+- **Export lookup** — retrieve exported functions by name.
 
-## Backend
+## Architecture
 
-The loader itself does not perform any system calls.
+`peload-rs` is built around a separation of responsibilities between the loader and its execution backend.
 
-Instead, the user provides a backend implementing `LoaderBackend`. The backend is responsible for:
+The loader handles PE parsing, image mapping, relocations, imports, and other loading-related operations. The backend provides the primitives required to interact with the target environment.
 
-* 📖 Reading memory
-* ✍️ Writing memory
-* 💾 Allocating and freeing memory
-* 📂 Reading files
-* 🔎 Resolving system library paths
-* ▶️ Executing functions in the target environment
+### LoaderBackend
 
-This allows the same loader to be reused in different contexts without changing the mapping logic.
+The `LoaderBackend` trait defines the interface between the loader and its execution environment.
 
-Some operations are intentionally **not** part of `LoaderBackend`.
+Implementations are responsible for providing the following operations:
 
-Features such as unwind registration, module enumeration, import reuse, or custom memory protection callbacks are configured through `LdrOption` using user-provided callbacks (`&dyn Fn(...)`). This keeps the backend focused on the minimal set of primitives required to interact with the target environment while allowing the loader to remain flexible.
+| Responsibility | Description |
+|---|---|
+| Memory reading | Read data from the target environment. |
+| Memory writing | Write data to the target environment. |
+| Memory allocation | Allocate memory for mapped images. |
+| Memory deallocation | Release allocated memory. |
+| File access | Read PE images from files. |
+| Library resolution | Resolve system library paths. |
+| Function execution | Execute functions in the target environment. |
 
-## `process` feature
+The loader itself does not perform operating-system-specific system calls. All required interactions are delegated to the backend.
 
-The optional `process` feature provides a backend implementation based on the [`winproc-rs`](https://github.com/0xryka/winproc-rs) crate.
+### Loader options
 
-It demonstrates how `LoaderBackend` can be implemented to manually map a PE image into another Windows process.
+Some advanced operations are intentionally kept outside `LoaderBackend`.
 
-The implementation is mainly intended as a reference for writing custom backends.
+Features such as unwind registration, module enumeration, import reuse, and custom memory protection handling are configured through `LdrOption`.
 
-## Example
+These features use user-provided callbacks (`&dyn Fn(...)`), allowing platform-specific behavior to be customized without expanding the backend interface.
+
+This keeps `LoaderBackend` focused on essential operations while preserving extensibility.
+
+## Optional features
+
+### `process`
+
+The optional `process` feature provides a Windows process backend built on top of [`winproc-rs`](https://github.com/0xryka/winproc-rs).
+
+It demonstrates how `LoaderBackend` can be implemented to map PE images into another Windows process.
+
+This implementation is primarily intended as a reference for developing custom backends.
+
+## Usage
+
+The following example demonstrates the basic loading workflow:
 
 ```rust
 use peload_rs::{Ldr, LdrOption};
 
-// Implement LoaderBackend for your own environment.
+// Initialize your custom backend.
 let backend = MyBackend::new();
 
+// Read the PE image.
 let image = backend.read_file("example.dll")?;
 
+// Create the loader and map the image.
 let mut loader = Ldr::new_from_static_bytes(
     backend,
     image,
@@ -67,16 +87,5 @@ let mut loader = Ldr::new_from_static_bytes(
     &LdrOption::default(),
 )?;
 
-// Optional.
+// Optionally execute the DLL entry point.
 loader.execute_dllmain(1, 0)?;
-```
-
-## Why another PE loader?
-
-The goal of this crate is simply to separate the PE loading logic from the execution environment.
-
-Instead of depending on Windows APIs directly, every interaction with the target environment goes through the `LoaderBackend` trait. More advanced or platform-specific behaviors are exposed through callbacks in `LdrOption`, allowing the core loader to remain generic and reusable.
-
-## License
-
-Licensed under the MIT License.
