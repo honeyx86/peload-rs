@@ -415,8 +415,8 @@ pub mod tests {
     fn main_test() {
         let process = Process::current();
         let target_dll = include_bytes!("../example/test_dll_01/target/release/test_dll.dll").to_vec();
-        let mut option = ProcessMapOption::default();
         let proc_map = ProcessMapper::new(process);
+        let mut option = ProcessMapOption::default();
         option.map_unwid = true;
         option.map_protect = MapProtectMethod::Normally {not_xw: true};
         option.execute_tls_callback = true;
