@@ -2,7 +2,7 @@
 #![no_std]
 extern crate alloc;
 pub extern crate hashbrown;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::offset_of;
@@ -43,6 +43,7 @@ pub struct LdrModule {
     img_size: usize,
     img_base: u64,
     entry_point: u32,
+    free_on_drop: bool,
 }
 
 
@@ -83,6 +84,7 @@ impl LdrModule {
     pub fn entry_point(&self) -> u64 {
         self.base_addr + self.entry_point as u64
     }
+
     pub fn get_exported_function_by_name<T: LoaderBackend>(&self, mapper: &mut T, func: FuncType, history_modules: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule<T>, map_opt: &LdrOption<T>) -> Result<Option<u64>, LdrError<T::E>> {
         let pe = self.pe()?;
         Ok(get_export_with_export_table(mapper, self.base_addr, &pe, func, history_modules, loaded_sys_module, map_opt)?)
@@ -130,7 +132,7 @@ impl LdrModule {
             } else {
                 FuncType::Name(import.name.as_str())
             };
-            let target_addr = resolve_func(mapper, import.dll, func_type, history_module, &loaded_sys_module, map_option)?.ok_or(LdrError::NotImportDllFinded)?;
+            let target_addr = resolve_func(mapper, import.dll, func_type, history_module, &loaded_sys_module, map_option)?.ok_or(LdrError::NotImportDllFinded {dllname: import.dll.to_string(), function: import.name.to_string()})?;
             if self.is_64() {
                 mapper.write_memory_t(addr_import, target_addr).map_err(LdrError::WriteMemoryError)?;
             } else {
@@ -214,7 +216,6 @@ impl LdrModule {
         sec_protect
     }
 
-
     fn map_section<T: LoaderBackend>(&self, mapper: &mut T, sections: &[SectionTable]) -> LdrResult<(), T> {
         for sec in sections {
             let sec_addr = self.base_addr + sec.virtual_address as u64;
@@ -278,6 +279,7 @@ impl LdrModule {
             img_size,
             img_base: pe.image_base,
             entry_point: pe.entry,
+            free_on_drop: map_option.free_on_drop,
         };
         if !map_option.erase_pe_header {
             mapper.write_memory(base_addr, &bytes[..opt_header.windows_fields.size_of_headers as usize]).map_err(LdrError::WriteMemoryError)?;
@@ -378,12 +380,24 @@ impl<T: LoaderBackend> Ldr<T> {
         };
         self.ldr.get_exported_function_by_name(&mut self.mapper, FuncType::Name(name), &mut self.modules, &loaded_sys_module, &LdrOption::<T>::default())
     }
+
+    pub fn mapper(&self) -> &T {
+        &self.mapper
+    }
+
+    pub fn mapper_mut(&mut self) -> &mut T {
+        &mut self.mapper
+    }
 }
 
 impl<T: LoaderBackend> Drop for Ldr<T> {
     fn drop(&mut self) {
-        for module in &self.modules {
-            let _ = self.mapper.free(module.base_addr, module.img_size);
+        if self.ldr.free_on_drop {
+            for module in &self.modules {
+                if let Err(_) = self.mapper.free(module.base_addr, module.img_size) {
+                    panic!("Failed to free memory mapped for {:?} module ({:#x})", module.name, module.base_addr);
+                }
+            }
         }
     }
 }

@@ -339,7 +339,7 @@ impl ProcessMapper {
                 base_addr: module.base(),
                 size: module.size(),
                 full_name: module.path().to_string(),
-                module_name: module.name().to_string(),
+                filename: module.name().to_string(),
             })
         }
         Ok(out)

@@ -5,7 +5,8 @@ edition = "2024"
 repository = "https://github.com/0xryka/peload-rs"
 readme = "README.md"
 categories = ["parsing", "no-std"]
-keywords = ["pe", "loader", "reflective", "windows", "manual-map", "no-std"]
+keywords = ["pe", "loader", "reflective", "windows", "manual-map"]
+description = "A generic PE loader powered by a user-implemented backend."
 
 [features]
 default = ["std", "goblin/std"]

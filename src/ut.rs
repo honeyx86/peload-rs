@@ -1,4 +1,5 @@
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use goblin::pe::export::{Export, Reexport};
 use goblin::pe::PE;
@@ -65,10 +66,19 @@ pub fn get_export_with_export_table<T: LoaderBackend>(mapper: &mut T, base_dll: 
     Ok(None)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Copy, Clone)]
 pub enum FuncType<'a> {
     Ordinal(u16),
     Name(&'a str),
+}
+
+impl<'a> FuncType<'a> {
+    pub fn to_string(self) -> String {
+        match self {
+            Self::Ordinal(ordinal) => format!("Ordinal({ordinal})"),
+            Self::Name(name) => format!("Name({name})"),
+        }
+    }
 }
 
 pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: FuncType, history_module: &mut Vec<LdrModule>, loaded_sys_module: &LoadedSysModule<T>, map_option: &LdrOption<T>) -> LdrResult<Option<u64>, T> {
@@ -77,7 +87,7 @@ pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: Fun
     let resolved = WindowsPath::new(&rsvl);
     if let Some((loaded_module, map)) = &loaded_sys_module
         && let Some(module) = loaded_module.iter().find(|m| path_is_equal(resolved, WindowsPath::new(&m.full_name), map.case_insensitive)
-            || !map.only_same_path && str_is_equal(&m.module_name, rdll_name, map.case_insensitive)) {
+            || !map.only_same_path && str_is_equal(&m.filename, rdll_name, map.case_insensitive)) {
         match map.get_export_method {
             GetExportMethod::GetProdAddr(get_proc_address) => Ok(Some(get_proc_address(mapper, module, func).map_err(LdrError::GetProcAddressError)?)),
             GetExportMethod::ParseExport => {
@@ -92,7 +102,7 @@ pub fn resolve_func<T: LoaderBackend>(mapper: &mut T, rdll_name: &str, func: Fun
         *history_module = temp_hist;
         result
     } else {
-        match map_option.load_module.as_ref().ok_or(LdrError::NotImportDllFinded)? {
+        match map_option.load_module.as_ref().ok_or(LdrError::NotImportDllFinded {dllname: dll_name.clone(), function: func.to_string()})? {
             LoadModuleMethod::Manually => {
                 let bytes = mapper.read_file(&rsvl).map_err(LdrError::ReadFileError)?;
                 let mapped = LdrModule::map_new_module(mapper, history_module, bytes, Some(rsvl), Some(dll_name), map_option)?;

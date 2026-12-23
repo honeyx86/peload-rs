@@ -264,6 +264,8 @@ pub struct LdrOption<'a, T: LoaderBackend> {
     /// When enabled, the PE headers are not written to the target memory. Only the
     /// image sections are mapped.
     pub erase_pe_header: bool,
+    /// to free the memory of all modules loaded manually at drop
+    pub free_on_drop: bool,
 }
 
 
@@ -276,6 +278,7 @@ impl<'a, T: LoaderBackend> Default for LdrOption<'a, T> {
             execute_tls_callback: true,
             map_unwind: None,
             erase_pe_header: false,
+            free_on_drop: true,
         }
     }
 }

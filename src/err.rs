@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 pub enum LdrError<T> {
     GoblinError(goblin::error::Error),
     NotOptHeader,
@@ -16,7 +18,7 @@ pub enum LdrError<T> {
     VirtualFreeError(T),
     LoadLibraryError(T),
     MapUnwindError(T),
-    NotImportDllFinded,
+    NotImportDllFinded {dllname: String, function: String},
 }
 
 impl<T: core::fmt::Debug> core::fmt::Debug for LdrError<T> {
@@ -43,7 +45,9 @@ impl<T: core::fmt::Debug> core::fmt::Debug for LdrError<T> {
             Self::ReadFileError(e) => f.debug_tuple("ReadFileError").field(e).finish(),
             Self::ExecError(e) => f.debug_tuple("ExecError").field(e).finish(),
             Self::VirtualFreeError(e) => f.debug_tuple("VirtualFreeError").field(e).finish(),
-            Self::NotImportDllFinded => f.write_str("NotImportDllFinded"),
+            Self::NotImportDllFinded { dllname, function } => {
+                write!(f, "NotImportDllFinded: DLL `{dllname}`, function `{function}`")
+            }
             Self::LoadLibraryError(e) => f.debug_tuple("LoadLibraryError").field(e).finish(),
             Self::MapUnwindError(e) => f.debug_tuple("MapUnwindError").field(e).finish(),
         }
