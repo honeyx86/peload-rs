@@ -8,6 +8,15 @@ Designed with portability and flexibility in mind, the crate separates PE loadin
 
 This architecture keeps the core loader independent of operating systems and runtime environments, making it suitable for `no_std` environments and custom execution backends.
 
+## Usage
+
+Add the following dependency to your `Cargo.toml`:
+
+```toml
+peload-rs = { git = "https://github.com/h/peload-rs.git", tag = "0.2.0" }
+```
+Replace 0.2.0 with the desired release tag.
+
 ## Features
 
 - **`no_std` compatible** — designed for environments without the Rust standard library.
