@@ -13,7 +13,7 @@ This architecture keeps the core loader independent of operating systems and run
 Add the following dependency to your `Cargo.toml`:
 
 ```toml
-peload-rs = { git = "https://github.com/h/peload-rs.git", tag = "0.2.0" }
+peload-rs = { git = "https://github.com/honeyx86/peload-rs.git", tag = "0.2.0" }
 ```
 Replace 0.2.0 with the desired release tag.
 
