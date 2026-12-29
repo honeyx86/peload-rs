@@ -13,8 +13,8 @@ use goblin::pe::relocation::RelocationData;
 use goblin::pe::section_table::SectionTable;
 use goblin::pe::tls::TlsData;
 use hashbrown::HashMap;
+use windows_sys::Win32::System::Diagnostics::Debug::{IMAGE_NT_HEADERS32, IMAGE_NT_HEADERS64};
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
-use winproc_rs::windows_sys::Win32::System::Diagnostics::Debug::{IMAGE_NT_HEADERS32, IMAGE_NT_HEADERS64};
 use crate::backend::LoaderBackend;
 use crate::err::LdrError;
 use crate::execute::MfsRegister;
@@ -96,20 +96,36 @@ impl LdrModule {
                 let block = block?;
                 for word in block.words() {
                     let word = word?;
-                    match ImageRelocationType::try_from(word.reloc_type()).map_err(|_|LdrError::InvalidReloc)? {
-                        ImageRelocationType::Dir64 => {
+                    match ImageRelocationType::try_from(word.reloc_type()).map_err(|_| LdrError::InvalidReloc)? {
+                        ImageRelocationType::Absolute => {},
+                        ImageRelocationType::High => {
                             let addr = word.offset() as u64 + block.rva as u64 + self.base_addr;
-                            let old_rel = mapper.read_memory_t::<u64>(addr).map_err(LdrError::ReadMemoryError)?;
-                            let new_rel = old_rel - self.img_base + self.base_addr;
-                            mapper.write_memory_t(addr, new_rel).map_err(LdrError::WriteMemoryError)?;
+                            let old = mapper.read_memory_t::<u16>(addr).map_err(LdrError::ReadMemoryError)?;
+                            let delta = (self.base_addr - self.img_base) >> 16;
+                            let new = old.wrapping_add(delta as u16);
+                            mapper.write_memory_t(addr, new).map_err(LdrError::WriteMemoryError)?;
+                        }
+                        ImageRelocationType::Low => {
+                            let addr = word.offset() as u64 + block.rva as u64 + self.base_addr;
+                            let old = mapper.read_memory_t::<u16>(addr).map_err(LdrError::ReadMemoryError)?;
+                            let delta = self.base_addr.wrapping_sub(self.img_base);
+                            let new = old.wrapping_add(delta as u16);
+                            mapper.write_memory_t(addr, new).map_err(LdrError::WriteMemoryError)?;
                         }
                         ImageRelocationType::HighLow => {
                             let addr = word.offset() as u64 + block.rva as u64 + self.base_addr;
-                            let old_rel = mapper.read_memory_t::<u32>(addr).map_err(LdrError::ReadMemoryError)?;
-                            let new_rel = old_rel - self.img_base as u32 + self.base_addr as u32;
-                            mapper.write_memory_t(addr, new_rel).map_err(LdrError::WriteMemoryError)?;
+                            let old = mapper.read_memory_t::<u32>(addr).map_err(LdrError::ReadMemoryError)?;
+                            let delta = self.base_addr.wrapping_sub(self.img_base);
+                            let new = old.wrapping_add(delta as u32);
+                            mapper.write_memory_t(addr, new).map_err(LdrError::WriteMemoryError)?;
                         }
-                        ImageRelocationType::Absolute => {},
+                        ImageRelocationType::Dir64 => {
+                            let addr = word.offset() as u64 + block.rva as u64 + self.base_addr;
+                            let old = mapper.read_memory_t::<u64>(addr).map_err(LdrError::ReadMemoryError)?;
+                            let delta = self.base_addr.wrapping_sub(self.img_base);
+                            let new = old.wrapping_add(delta);
+                            mapper.write_memory_t(addr, new).map_err(LdrError::WriteMemoryError)?;
+                        }
                         _ => return Err(LdrError::InvalidReloc),
                     }
                 }
@@ -273,28 +289,25 @@ impl LdrModule {
         let ldr = LdrModule {
             name,
             full_path,
-            data: bytes.clone(),
-            base_addr,
-            is_64: pe.is_64,
-            img_size,
             img_base: pe.image_base,
             entry_point: pe.entry,
+            is_64: pe.is_64,
+            data: bytes,
+            base_addr,
+            img_size,
             free_on_drop: map_option.free_on_drop,
         };
+        let pe = ldr.pe()?;
         if !map_option.erase_pe_header {
-            mapper.write_memory(base_addr, &bytes[..opt_header.windows_fields.size_of_headers as usize]).map_err(LdrError::WriteMemoryError)?;
-            let offset = if pe.is_64 {
-                offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.ImageBase)
-            } else {
-                offset_of!(IMAGE_NT_HEADERS32, OptionalHeader.ImageBase)
-            };
+            mapper.write_memory(base_addr, &ldr.data[..opt_header.windows_fields.size_of_headers as usize]).map_err(LdrError::WriteMemoryError)?;
             let dos_head_raw = mapper.read_memory_t::<IMAGE_DOS_HEADER>(base_addr).map_err(LdrError::ReadMemoryError)?;
-            let pimage_base = (base_addr + dos_head_raw.e_lfanew as u64) + offset as u64;
             if pe.is_64 {
+                let pimage_base = (base_addr + dos_head_raw.e_lfanew as u64) + offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.ImageBase) as u64;
                 mapper.write_memory_t(pimage_base, base_addr).map_err(LdrError::WriteMemoryError)?;
             } else {
+                let pimage_base = (base_addr + dos_head_raw.e_lfanew as u64) + offset_of!(IMAGE_NT_HEADERS32, OptionalHeader.ImageBase) as u64;
                 mapper.write_memory_t(pimage_base, base_addr as u32).map_err(LdrError::WriteMemoryError)?;
-            }
+            };
         }
         ldr.map_section(mapper, &sections)?;
         ldr.map_relocation(mapper, pe.relocation_data)?;
@@ -324,7 +337,7 @@ impl<T: LoaderBackend> Ldr<T> {
     ///
     /// `full_path` and `name` describe the mapped image. They are used when
     /// resolving imports and whenever the loader needs to identify the module.
-    pub fn new_from_static_bytes(mapper: T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption<T>) -> Result<Self, LdrError<T::E>> {
+    pub fn new_from_pe_bytes(mapper: T, bytes: Vec<u8>, full_path: Option<String>, name: Option<String>, map_option: &LdrOption<T>) -> Result<Self, LdrError<T::E>> {
         let mut historic = Vec::new();
         let mut mapper = mapper;
         let ldr = LdrModule::map_new_module(&mut mapper, &mut historic, bytes, full_path, name, map_option)?;

@@ -278,7 +278,7 @@ impl ProcessMapper {
             LoadModuleBy::CustomLoad => LoadModuleMethod::Manually,
             LoadModuleBy::LoadLibraryA => LoadModuleMethod::CustomLoad(&load_library)
         });
-        Ldr::new_from_static_bytes(self, bytes, full_path, name, &ldr_option)
+        Ldr::new_from_pe_bytes(self, bytes, full_path, name, &ldr_option)
     }
 
     /// Changes the protection of a region in the target process.

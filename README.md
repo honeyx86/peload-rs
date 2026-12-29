@@ -79,7 +79,7 @@ let backend = MyBackend::new();
 let image = backend.read_file("example.dll")?;
 
 // Create the loader and map the image.
-let mut loader = Ldr::new_from_static_bytes(
+let mut loader = Ldr::new_from_pe_bytes(
     backend,
     image,
     Some("C:\\example.dll".into()),
